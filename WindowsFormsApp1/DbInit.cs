@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+
+namespace WindowsFormsApp1
+{
+    /// <summary>Создание файла БД, таблиц (3НФ) и тестовых данных при первом запуске.</summary>
+    public static partial class Db
+    {
+        public static void Initialize()
+        {
+            bool created = false;
+            if (!File.Exists(DbPath))
+            {
+                CreateDatabaseFile();
+                created = true;
+            }
+
+            try
+            {
+                if (!GetTables().Contains("Users"))
+                {
+                    CreateSchema();
+                    Seed();
+                }
+            }
+            catch
+            {
+                // Не оставляем недоделанный файл: при следующем запуске БД создастся заново.
+                if (created)
+                {
+                    try { File.Delete(DbPath); } catch { }
+                }
+                throw;
+            }
+        }
+
+        /// <summary>Создаёт пустой .accdb через ADOX (позднее связывание, без COM-ссылок в проекте).</summary>
+        private static void CreateDatabaseFile()
+        {
+            Type t = Type.GetTypeFromProgID("ADOX.Catalog");
+            if (t == null)
+                throw new InvalidOperationException("Компонент ADOX не найден. Не удалось создать файл базы данных.");
+            object catalog = Activator.CreateInstance(t);
+            try
+            {
+                t.InvokeMember("Create", BindingFlags.InvokeMethod, null, catalog,
+                    new object[] { "Provider=" + FindProvider() + ";Data Source=" + DbPath + ";" });
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(catalog);
+            }
+        }
+
+        private static void CreateSchema()
+        {
+            string[] ddl =
+            {
+                "CREATE TABLE Users (UserID COUNTER PRIMARY KEY, [Login] TEXT(50) NOT NULL, PasswordHash TEXT(100) NOT NULL, Salt TEXT(50) NOT NULL, UserRole TEXT(10) NOT NULL, FullName TEXT(100), Organization TEXT(100))",
+                "CREATE UNIQUE INDEX ux_users_login ON Users ([Login])",
+                "CREATE TABLE Categories (CategoryID COUNTER PRIMARY KEY, CategoryName TEXT(60) NOT NULL)",
+                "CREATE TABLE Suppliers (SupplierID COUNTER PRIMARY KEY, SupplierName TEXT(100) NOT NULL, Phone TEXT(30), Email TEXT(80))",
+                "CREATE TABLE Medicines (MedicineID COUNTER PRIMARY KEY, MedicineName TEXT(100) NOT NULL, CategoryID LONG NOT NULL, Manufacturer TEXT(100), Price CURRENCY NOT NULL, StorageConditions TEXT(150), IsPrescription YESNO)",
+                "CREATE TABLE Batches (BatchID COUNTER PRIMARY KEY, MedicineID LONG NOT NULL, SupplierID LONG NOT NULL, SeriesNumber TEXT(30) NOT NULL, Quantity LONG NOT NULL, ReceiptDate DATETIME NOT NULL, ExpiryDate DATETIME NOT NULL)",
+                "CREATE TABLE Orders (OrderID COUNTER PRIMARY KEY, UserID LONG NOT NULL, OrderDate DATETIME NOT NULL, OrderStatus TEXT(20) NOT NULL)",
+                "CREATE TABLE OrderItems (ItemID COUNTER PRIMARY KEY, OrderID LONG NOT NULL, MedicineID LONG NOT NULL, Quantity LONG NOT NULL, UnitPrice CURRENCY NOT NULL)",
+                "ALTER TABLE Medicines ADD CONSTRAINT fk_med_cat FOREIGN KEY (CategoryID) REFERENCES Categories (CategoryID)",
+                "ALTER TABLE Batches ADD CONSTRAINT fk_batch_med FOREIGN KEY (MedicineID) REFERENCES Medicines (MedicineID)",
+                "ALTER TABLE Batches ADD CONSTRAINT fk_batch_sup FOREIGN KEY (SupplierID) REFERENCES Suppliers (SupplierID)",
+                "ALTER TABLE Orders ADD CONSTRAINT fk_order_user FOREIGN KEY (UserID) REFERENCES Users (UserID)",
+                "ALTER TABLE OrderItems ADD CONSTRAINT fk_item_order FOREIGN KEY (OrderID) REFERENCES Orders (OrderID)",
+                "ALTER TABLE OrderItems ADD CONSTRAINT fk_item_med FOREIGN KEY (MedicineID) REFERENCES Medicines (MedicineID)"
+            };
+            foreach (string sql in ddl) Exec(sql);
+        }
+
+        private static void AddUser(string login, string password, string role, string fullName, string org)
+        {
+            string salt = Security.NewSalt();
+            Exec("INSERT INTO Users ([Login], PasswordHash, Salt, UserRole, FullName, Organization) VALUES (?, ?, ?, ?, ?, ?)",
+                login, Security.Hash(password, salt), salt, role, fullName, org);
+        }
+
+        private static void Seed()
+        {
+            // --- Пользователи (пароли хранятся только в виде хэша с солью) ---
+            AddUser("admin", "Admin123!", "admin", "Администратор склада", "Склад фармацевтической фирмы");
+            AddUser("user", "User123!", "user", "Иванов Иван Иванович", "Аптека №1");
+            string[] names =
+            {
+                "Петрова Анна Сергеевна", "Сидоров Олег Петрович", "Кузнецова Мария Ивановна",
+                "Смирнов Дмитрий Алексеевич", "Попова Елена Викторовна", "Волков Андрей Николаевич",
+                "Соколова Наталья Юрьевна", "Морозов Павел Игоревич", "Орлова Ольга Дмитриевна"
+            };
+            for (int i = 0; i < names.Length; i++)
+                AddUser("pharmacy" + (i + 2), "User123!", "user", names[i], "Аптека №" + (i + 2));
+
+            // --- Категории ---
+            string[] cats =
+            {
+                "Антибиотики", "Обезболивающие и жаропонижающие", "Противовирусные", "Сердечно-сосудистые",
+                "Желудочно-кишечные", "Антигистаминные", "Витамины и минералы", "Седативные",
+                "Противодиабетические", "Дерматологические"
+            };
+            foreach (string c in cats) Exec("INSERT INTO Categories (CategoryName) VALUES (?)", c);
+
+            // --- Поставщики ---
+            string[] sup =
+            {
+                "ООО «Фармсклад»", "АО «Протек»", "ООО «Катрен»", "ООО «Роста»", "ООО «СИА Интернейшнл»",
+                "ООО «Фармкомплект»", "ООО «Биотек-Сибирь»", "ООО «МедЛайн»", "АО «Аптека-Холдинг»", "ООО «Сибфарм»"
+            };
+            for (int i = 0; i < sup.Length; i++)
+                Exec("INSERT INTO Suppliers (SupplierName, Phone, Email) VALUES (?, ?, ?)",
+                    sup[i], "+7 (391) 200-00-" + (10 + i), "sales" + (i + 1) + "@supplier.example");
+
+            // --- Препараты: название, категория, производитель, цена, условия хранения, рецептурный ---
+            object[][] meds =
+            {
+                new object[] { "Амоксициллин 500 мг №16", 1, "Синтез", 185m, "Хранить при температуре до 25 °C", true },
+                new object[] { "Азитромицин 500 мг №3", 1, "Озон", 320m, "Хранить при температуре до 25 °C", true },
+                new object[] { "Парацетамол 500 мг №20", 2, "Фармстандарт", 45m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Ибупрофен 200 мг №50", 2, "Реневал", 110m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Кеторол 10 мг №20", 2, "Д-р Реддис", 140m, "Хранить при температуре до 25 °C", true },
+                new object[] { "Ацикловир 200 мг №20", 3, "Вертекс", 95m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Арбидол 100 мг №10", 3, "Фармстандарт", 520m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Амлодипин 5 мг №30", 4, "Берлин-Хеми", 130m, "Хранить в защищённом от света месте", true },
+                new object[] { "Бисопролол 5 мг №30", 4, "Озон", 160m, "Хранить в защищённом от света месте", true },
+                new object[] { "Омепразол 20 мг №30", 5, "Канонфарма", 99m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Мезим форте №20", 5, "Берлин-Хеми", 245m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Лоратадин 10 мг №10", 6, "Озон", 75m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Цетиризин 10 мг №20", 6, "Вертекс", 120m, "Хранить при температуре до 25 °C", false },
+                new object[] { "Аскорбиновая кислота 500 мг №50", 7, "Мирролла", 90m, "Хранить в сухом месте", false },
+                new object[] { "Магний B6 №50", 7, "Эвалар", 380m, "Хранить в сухом месте", false },
+                new object[] { "Валерианы экстракт №50", 8, "Эвалар", 60m, "Хранить в защищённом от света месте", false },
+                new object[] { "Метформин 850 мг №60", 9, "Канонфарма", 210m, "Хранить при температуре до 25 °C", true },
+                new object[] { "Пантенол спрей 130 г", 10, "Тева", 450m, "Хранить при температуре до 15 °C", false }
+            };
+            foreach (object[] m in meds)
+                Exec("INSERT INTO Medicines (MedicineName, CategoryID, Manufacturer, Price, StorageConditions, IsPrescription) VALUES (?, ?, ?, ?, ?, ?)",
+                    m[0], m[1], m[2], m[3], m[4], m[5]);
+
+            // --- Партии: по одной на препарат + дополнительные, среди них истекающая и просроченная ---
+            DateTime today = DateTime.Today;
+            Random rnd = new Random(2026);
+            int[] extraExpiryDays = { 20, -10, 400, 700 };
+            for (int i = 1; i <= meds.Length; i++)
+            {
+                Exec("INSERT INTO Batches (MedicineID, SupplierID, SeriesNumber, Quantity, ReceiptDate, ExpiryDate) VALUES (?, ?, ?, ?, ?, ?)",
+                    i, (i % 10) + 1, "A" + (100 + i), 50 + rnd.Next(0, 26) * 10,
+                    today.AddDays(-rnd.Next(20, 120)), today.AddDays(500 + rnd.Next(0, 600)));
+            }
+            for (int k = 0; k < extraExpiryDays.Length; k++)
+            {
+                int med = (k * 4) % meds.Length + 1;
+                Exec("INSERT INTO Batches (MedicineID, SupplierID, SeriesNumber, Quantity, ReceiptDate, ExpiryDate) VALUES (?, ?, ?, ?, ?, ?)",
+                    med, ((med + 3) % 10) + 1, "B" + (200 + k), 30 + k * 20,
+                    today.AddDays(-200), today.AddDays(extraExpiryDays[k]));
+            }
+
+            // --- Заказы и позиции (12 заказов, в каждом по 2 позиции) ---
+            string[] statuses = { "Новый", "Выполнен", "Выполнен", "Отменён" };
+            for (int i = 0; i < 12; i++)
+            {
+                int userId = 2 + (i % 10);
+                Exec("INSERT INTO Orders (UserID, OrderDate, OrderStatus) VALUES (?, ?, ?)",
+                    userId, today.AddDays(-(i * 3 + 1)).AddHours(10), statuses[i % statuses.Length]);
+                object last = Scalar("SELECT MAX(OrderID) FROM Orders");
+                int orderId = Convert.ToInt32(last);
+                for (int j = 0; j < 2; j++)
+                {
+                    int medIdx = (i * 2 + j) % meds.Length;
+                    Exec("INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice) VALUES (?, ?, ?, ?)",
+                        orderId, medIdx + 1, 1 + rnd.Next(0, 5), (decimal)meds[medIdx][3]);
+                }
+            }
+        }
+    }
+}
