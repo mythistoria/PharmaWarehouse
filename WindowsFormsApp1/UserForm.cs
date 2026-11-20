@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Drawing;
@@ -121,6 +121,8 @@ namespace WindowsFormsApp1
             txtName = new TextBox();
             txtName.Width = 160;
             txtName.Margin = new Padding(2, 5, 6, 3);
+            txtName.KeyPress += TxtName_KeyPress;
+            txtName.TextChanged += TxtName_TextChanged;
             f.Controls.Add(txtName);
 
             f.Controls.Add(Ui.Lbl("Категория:"));
@@ -215,6 +217,43 @@ namespace WindowsFormsApp1
             UpdateTotal();
         }
 
+        // ---- в поле поиска разрешены кириллические буквы и символы для дозировки ----
+
+        private static bool IsCyrillic(char c)
+        {
+            return (c >= '\u0400' && c <= '\u052F') ||
+                   (c >= '\u1C80' && c <= '\u1C8F') ||
+                   (c >= '\uA640' && c <= '\uA69F');
+        }
+
+        private static bool IsAllowedSearchChar(char c)
+        {
+            return !char.IsLetter(c) || IsCyrillic(c);
+        }
+
+        /// <summary>Блокирует ввод букв не на кириллице с клавиатуры.</summary>
+        private void TxtName_KeyPress(object sender, KeyPressEventArgs e)
+        {
+            if (!char.IsControl(e.KeyChar) && !IsAllowedSearchChar(e.KeyChar)) e.Handled = true;
+        }
+
+        /// <summary>Удаляет буквы не на кириллице, вставленные из буфера обмена.</summary>
+        private void TxtName_TextChanged(object sender, EventArgs e)
+        {
+            string text = txtName.Text;
+            StringBuilder clean = new StringBuilder();
+            foreach (char c in text)
+                if (IsAllowedSearchChar(c)) clean.Append(c);
+            if (clean.Length == text.Length) return;
+
+            int removedBeforeCaret = 0;
+            int caret = txtName.SelectionStart;
+            for (int i = 0; i < caret && i < text.Length; i++)
+                if (!IsAllowedSearchChar(text[i])) removedBeforeCaret++;
+            txtName.Text = clean.ToString();
+            txtName.SelectionStart = Math.Max(0, caret - removedBeforeCaret);
+        }
+
         private void LoadCategories()
         {
             DataTable cats = Db.Query("SELECT CategoryID, CategoryName FROM Categories ORDER BY CategoryName");
@@ -242,11 +281,9 @@ namespace WindowsFormsApp1
         private void LoadCatalog()
         {
             StringBuilder sql = new StringBuilder();
-            sql.Append("SELECT m.MedicineID, m.MedicineName, c.CategoryName, m.Manufacturer, m.Price, m.IsPrescription, ");
-            sql.Append("IIF(s.Qty IS NULL, 0, s.Qty) AS InStock ");
-            sql.Append("FROM (Medicines AS m INNER JOIN Categories AS c ON m.CategoryID = c.CategoryID) ");
-            sql.Append("LEFT JOIN (SELECT MedicineID, SUM(Quantity) AS Qty FROM Batches WHERE ExpiryDate >= Date() GROUP BY MedicineID) AS s ");
-            sql.Append("ON s.MedicineID = m.MedicineID WHERE 1 = 1");
+            sql.Append("SELECT m.MedicineID, m.MedicineName, c.CategoryName, m.Manufacturer, m.Price, m.IsPrescription, s.InStock ");
+            sql.Append("FROM ((Medicines AS m INNER JOIN Categories AS c ON m.CategoryID = c.CategoryID) ");
+            sql.Append("INNER JOIN vMedicineStock AS s ON s.MedicineID = m.MedicineID) WHERE 1 = 1");
             List<object> p = new List<object>();
 
             string name = txtName.Text.Trim();
@@ -281,7 +318,7 @@ namespace WindowsFormsApp1
                 p.Add(false);
             }
             if (chkInStock.Checked)
-                sql.Append(" AND IIF(s.Qty IS NULL, 0, s.Qty) > 0");
+                sql.Append(" AND s.InStock > 0");
             sql.Append(" ORDER BY m.MedicineName");
 
             gridCatalog.DataSource = Db.Query(sql.ToString(), p.ToArray());
@@ -403,9 +440,8 @@ namespace WindowsFormsApp1
         private void LoadOrders()
         {
             gridOrders.DataSource = Db.Query(
-                "SELECT o.OrderID, o.OrderDate, o.OrderStatus, SUM(i.Quantity * i.UnitPrice) AS Total " +
-                "FROM Orders AS o LEFT JOIN OrderItems AS i ON i.OrderID = o.OrderID " +
-                "WHERE o.UserID = ? GROUP BY o.OrderID, o.OrderDate, o.OrderStatus ORDER BY o.OrderID DESC",
+                "SELECT OrderID, OrderDate, OrderStatus, OrderTotal AS Total " +
+                "FROM vOrderTotals WHERE UserID = ? ORDER BY OrderID DESC",
                 Session.UserId);
             Ui.Header(gridOrders, "OrderID", "№ заказа");
             Ui.Header(gridOrders, "OrderDate", "Дата");
@@ -425,7 +461,7 @@ namespace WindowsFormsApp1
             }
             int orderId = Convert.ToInt32(((DataRowView)gridOrders.CurrentRow.DataBoundItem).Row["OrderID"]);
             gridItems.DataSource = Db.Query(
-                "SELECT m.MedicineName, i.Quantity, i.UnitPrice, i.Quantity * i.UnitPrice AS LineSum " +
+                "SELECT m.MedicineName, i.Quantity, i.UnitPrice, i.LineSum " +
                 "FROM OrderItems AS i INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
                 "WHERE i.OrderID = ? ORDER BY m.MedicineName", orderId);
             Ui.Header(gridItems, "MedicineName", "Препарат");

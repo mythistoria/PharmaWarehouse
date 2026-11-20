@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Data;
 using System.Drawing;
 using System.Windows.Forms;
@@ -60,8 +60,8 @@ namespace WindowsFormsApp1
             // DaysLeft — вычисляемое поле (дней до окончания срока годности)
             return Db.Query(
                 "SELECT b.BatchID, b.MedicineID, b.SupplierID, m.MedicineName, s.SupplierName, b.SeriesNumber, b.Quantity, " +
-                "b.ReceiptDate, b.ExpiryDate, DateDiff(\"d\", Date(), b.ExpiryDate) AS DaysLeft " +
-                "FROM (Batches AS b INNER JOIN Medicines AS m ON m.MedicineID = b.MedicineID) " +
+                "b.ReceiptDate, b.ExpiryDate, b.DaysLeft " +
+                "FROM (vBatchesCalc AS b INNER JOIN Medicines AS m ON m.MedicineID = b.MedicineID) " +
                 "INNER JOIN Suppliers AS s ON s.SupplierID = b.SupplierID ORDER BY b.ExpiryDate");
         }
 

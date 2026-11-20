@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -35,6 +35,71 @@ namespace WindowsFormsApp1
                 }
                 throw;
             }
+
+            EnsureOrderItemLineSum();
+            EnsureViews();
+        }
+
+        private static void EnsureOrderItemLineSum()
+        {
+            using (System.Data.OleDb.OleDbConnection conn = Open())
+            {
+                System.Data.DataTable columns = conn.GetOleDbSchemaTable(
+                    System.Data.OleDb.OleDbSchemaGuid.Columns,
+                    new object[] { null, null, "OrderItems", null });
+                bool hasLineSum = false;
+                foreach (System.Data.DataRow row in columns.Rows)
+                    if (string.Equals(Convert.ToString(row["COLUMN_NAME"]), "LineSum", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasLineSum = true;
+                        break;
+                    }
+                if (!hasLineSum)
+                {
+                    using (System.Data.OleDb.OleDbCommand cmd = conn.CreateCommand())
+                    {
+                        cmd.CommandText = "ALTER TABLE OrderItems ADD COLUMN LineSum CURRENCY";
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+            }
+            Exec("UPDATE OrderItems SET LineSum = Quantity * UnitPrice");
+            Exec("ALTER TABLE OrderItems ALTER COLUMN LineSum CURRENCY NOT NULL");
+        }
+
+        /// <summary>Представления Access для вычислений, которые зависят от нескольких строк.</summary>
+        private static void EnsureViews()
+        {
+            string[][] views =
+            {
+                // сумма позиции заказа = количество * цена
+                new string[] { "vOrderItemsCalc",
+                    "CREATE VIEW vOrderItemsCalc AS SELECT ItemID, OrderID, MedicineID, Quantity, UnitPrice, Quantity * UnitPrice AS LineSum FROM OrderItems" },
+                // итоговая сумма заказа = сумма по его позициям
+                new string[] { "vOrderTotals",
+                    "CREATE VIEW vOrderTotals AS SELECT o.OrderID, o.UserID, o.OrderDate, o.OrderStatus, SUM(i.Quantity * i.UnitPrice) AS OrderTotal " +
+                    "FROM Orders AS o LEFT JOIN OrderItems AS i ON i.OrderID = o.OrderID GROUP BY o.OrderID, o.UserID, o.OrderDate, o.OrderStatus" },
+                // дней до окончания срока годности партии
+                new string[] { "vBatchesCalc",
+                    "CREATE VIEW vBatchesCalc AS SELECT BatchID, MedicineID, SupplierID, SeriesNumber, Quantity, ReceiptDate, ExpiryDate, " +
+                    "DateDiff(\"d\", Date(), ExpiryDate) AS DaysLeft FROM Batches" },
+                // доступный остаток по неистёкшим партиям
+                new string[] { "vMedicineStock",
+                    "CREATE VIEW vMedicineStock AS SELECT m.MedicineID, IIF(s.Qty IS NULL, 0, s.Qty) AS InStock " +
+                    "FROM Medicines AS m LEFT JOIN (SELECT MedicineID, SUM(Quantity) AS Qty FROM Batches " +
+                    "WHERE ExpiryDate >= Date() GROUP BY MedicineID) AS s ON s.MedicineID = m.MedicineID" }
+            };
+
+            List<string> existing = new List<string>();
+            using (System.Data.OleDb.OleDbConnection conn = Open())
+            {
+                System.Data.DataTable t = conn.GetOleDbSchemaTable(System.Data.OleDb.OleDbSchemaGuid.Views, null);
+                foreach (System.Data.DataRow r in t.Rows)
+                    existing.Add(Convert.ToString(r["TABLE_NAME"]));
+            }
+            foreach (string[] v in views)
+                if (!existing.Exists(delegate (string n) { return string.Equals(n, v[0], StringComparison.OrdinalIgnoreCase); }))
+                    Exec(v[1]);
         }
 
         /// <summary>Создаёт пустой .accdb через ADOX (позднее связывание, без COM-ссылок в проекте).</summary>
@@ -66,7 +131,7 @@ namespace WindowsFormsApp1
                 "CREATE TABLE Medicines (MedicineID COUNTER PRIMARY KEY, MedicineName TEXT(100) NOT NULL, CategoryID LONG NOT NULL, Manufacturer TEXT(100), Price CURRENCY NOT NULL, StorageConditions TEXT(150), IsPrescription YESNO)",
                 "CREATE TABLE Batches (BatchID COUNTER PRIMARY KEY, MedicineID LONG NOT NULL, SupplierID LONG NOT NULL, SeriesNumber TEXT(30) NOT NULL, Quantity LONG NOT NULL, ReceiptDate DATETIME NOT NULL, ExpiryDate DATETIME NOT NULL)",
                 "CREATE TABLE Orders (OrderID COUNTER PRIMARY KEY, UserID LONG NOT NULL, OrderDate DATETIME NOT NULL, OrderStatus TEXT(20) NOT NULL)",
-                "CREATE TABLE OrderItems (ItemID COUNTER PRIMARY KEY, OrderID LONG NOT NULL, MedicineID LONG NOT NULL, Quantity LONG NOT NULL, UnitPrice CURRENCY NOT NULL)",
+                "CREATE TABLE OrderItems (ItemID COUNTER PRIMARY KEY, OrderID LONG NOT NULL, MedicineID LONG NOT NULL, Quantity LONG NOT NULL, UnitPrice CURRENCY NOT NULL, LineSum CURRENCY NOT NULL)",
                 "ALTER TABLE Medicines ADD CONSTRAINT fk_med_cat FOREIGN KEY (CategoryID) REFERENCES Categories (CategoryID)",
                 "ALTER TABLE Batches ADD CONSTRAINT fk_batch_med FOREIGN KEY (MedicineID) REFERENCES Medicines (MedicineID)",
                 "ALTER TABLE Batches ADD CONSTRAINT fk_batch_sup FOREIGN KEY (SupplierID) REFERENCES Suppliers (SupplierID)",
@@ -173,8 +238,10 @@ namespace WindowsFormsApp1
                 for (int j = 0; j < 2; j++)
                 {
                     int medIdx = (i * 2 + j) % meds.Length;
-                    Exec("INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice) VALUES (?, ?, ?, ?)",
-                        orderId, medIdx + 1, 1 + rnd.Next(0, 5), (decimal)meds[medIdx][3]);
+                    int quantity = 1 + rnd.Next(0, 5);
+                    decimal unitPrice = (decimal)meds[medIdx][3];
+                    Exec("INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice, LineSum) VALUES (?, ?, ?, ?, ?)",
+                        orderId, medIdx + 1, quantity, unitPrice, quantity * unitPrice);
                 }
             }
         }

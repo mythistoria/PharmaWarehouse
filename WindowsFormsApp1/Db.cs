@@ -14,16 +14,14 @@ namespace WindowsFormsApp1
     public static partial class Db
     {
         public static readonly string DbPath =
-            Path.Combine(Application.StartupPath, "PharmaWarehouse.accdb");
+            Path.Combine(Application.StartupPath, "PharmaWarehousedb", "PharmaWarehouse.accdb");
 
         /// <summary>Таблицы, созданные программой. Их нельзя удалить из конструктора таблиц.</summary>
         public static readonly string[] CoreTables =
             { "Users", "Categories", "Suppliers", "Medicines", "Batches", "Orders", "OrderItems" };
 
         private static string provider;
-
-        // ---------- Подключение ----------
-
+        // подключение бд
         private static string FindProvider()
         {
             if (provider != null) return provider;
@@ -60,7 +58,7 @@ namespace WindowsFormsApp1
             return conn;
         }
 
-        // ---------- Выполнение запросов ----------
+        //Выполнение запросов
 
         private static void AddParams(OleDbCommand cmd, object[] values)
         {
@@ -153,7 +151,7 @@ namespace WindowsFormsApp1
             }
         }
 
-        // ---------- Служебное: список таблиц, ключи, имена ----------
+        //Служебное: список таблиц, ключи, имена
 
         /// <summary>Обычные (не системные) таблицы базы данных.</summary>
         public static List<string> GetTables()
@@ -188,7 +186,7 @@ namespace WindowsFormsApp1
             return "[" + identifier.Replace("]", "") + "]";
         }
 
-        // ---------- Создание заказа ----------
+        // Создание заказа
 
         /// <summary>Создаёт заказ: проверяет остатки, записывает позиции и списывает товар
         /// с партий по принципу FEFO (первым уходит то, что раньше истекает). Всё в одной транзакции.</summary>
@@ -234,8 +232,8 @@ namespace WindowsFormsApp1
                     foreach (KeyValuePair<int, int> line in lines)
                     {
                         using (OleDbCommand item = MakeCommand(conn, tx,
-                            "INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice) VALUES (?, ?, ?, ?)",
-                            new object[] { orderId, line.Key, line.Value, prices[line.Key] }))
+                            "INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice, LineSum) VALUES (?, ?, ?, ?, ?)",
+                            new object[] { orderId, line.Key, line.Value, prices[line.Key], line.Value * prices[line.Key] }))
                         {
                             item.ExecuteNonQuery();
                         }

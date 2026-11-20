@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Data;
 using System.Windows.Forms;
 
@@ -46,10 +46,8 @@ namespace WindowsFormsApp1
         public void RefreshData()
         {
             gridOrders.DataSource = Db.Query(
-                "SELECT o.OrderID, o.OrderDate, u.FullName, u.Organization, o.OrderStatus, SUM(i.Quantity * i.UnitPrice) AS Total " +
-                "FROM (Orders AS o INNER JOIN Users AS u ON u.UserID = o.UserID) " +
-                "LEFT JOIN OrderItems AS i ON i.OrderID = o.OrderID " +
-                "GROUP BY o.OrderID, o.OrderDate, u.FullName, u.Organization, o.OrderStatus ORDER BY o.OrderID DESC");
+                "SELECT t.OrderID, t.OrderDate, u.FullName, u.Organization, t.OrderStatus, t.OrderTotal AS Total " +
+                "FROM vOrderTotals AS t INNER JOIN Users AS u ON u.UserID = t.UserID ORDER BY t.OrderID DESC");
             Ui.Header(gridOrders, "OrderID", "№ заказа");
             Ui.Header(gridOrders, "OrderDate", "Дата");
             Ui.Header(gridOrders, "FullName", "Клиент");
@@ -72,7 +70,7 @@ namespace WindowsFormsApp1
             int id = SelectedOrderId();
             if (id == 0) { gridItems.DataSource = null; return; }
             gridItems.DataSource = Db.Query(
-                "SELECT m.MedicineName, i.Quantity, i.UnitPrice, i.Quantity * i.UnitPrice AS LineSum " +
+                "SELECT m.MedicineName, i.Quantity, i.UnitPrice, i.LineSum " +
                 "FROM OrderItems AS i INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
                 "WHERE i.OrderID = ? ORDER BY m.MedicineName", id);
             Ui.Header(gridItems, "MedicineName", "Препарат");
