@@ -9,6 +9,10 @@ namespace WindowsFormsApp1
     /// <summary>Создание файла БД, таблиц (3НФ) и тестовых данных при первом запуске.</summary>
     public static partial class Db
     {
+        private const string OrderItemLineSumQueryName = "qUpdateOrderItemLineSums";
+        private const string OrderItemLineSumQuerySql =
+            "PARAMETERS [pOrderID] Long; UPDATE OrderItems SET LineSum = Quantity * UnitPrice WHERE OrderID = [pOrderID];";
+
         public static void Initialize()
         {
             bool created = false;
@@ -37,7 +41,9 @@ namespace WindowsFormsApp1
             }
 
             EnsureOrderItemLineSum();
+            EnsureOrderBatchAllocations();
             EnsureViews();
+            EnsureOrderItemLineSumQuery();
         }
 
         private static void EnsureOrderItemLineSum()
@@ -67,14 +73,22 @@ namespace WindowsFormsApp1
             Exec("ALTER TABLE OrderItems ALTER COLUMN LineSum CURRENCY NOT NULL");
         }
 
-        /// <summary>Представления Access для вычислений, которые зависят от нескольких строк.</summary>
+        private static void EnsureOrderBatchAllocations()
+        {
+            List<string> tables = GetTables();
+            if (tables.Exists(delegate (string name) { return string.Equals(name, "OrderBatchAllocations", StringComparison.OrdinalIgnoreCase); }))
+                return;
+
+            Exec("CREATE TABLE OrderBatchAllocations (AllocationID COUNTER PRIMARY KEY, ItemID LONG NOT NULL, BatchID LONG NOT NULL, Quantity LONG NOT NULL)");
+            Exec("ALTER TABLE OrderBatchAllocations ADD CONSTRAINT fk_alloc_item FOREIGN KEY (ItemID) REFERENCES OrderItems (ItemID)");
+            Exec("ALTER TABLE OrderBatchAllocations ADD CONSTRAINT fk_alloc_batch FOREIGN KEY (BatchID) REFERENCES Batches (BatchID)");
+        }
+
+        /// <summary>Представления Access, используемые экранами приложения.</summary>
         private static void EnsureViews()
         {
             string[][] views =
             {
-                // сумма позиции заказа = количество * цена
-                new string[] { "vOrderItemsCalc",
-                    "CREATE VIEW vOrderItemsCalc AS SELECT ItemID, OrderID, MedicineID, Quantity, UnitPrice, Quantity * UnitPrice AS LineSum FROM OrderItems" },
                 // итоговая сумма заказа = сумма по его позициям
                 new string[] { "vOrderTotals",
                     "CREATE VIEW vOrderTotals AS SELECT o.OrderID, o.UserID, o.OrderDate, o.OrderStatus, SUM(i.Quantity * i.UnitPrice) AS OrderTotal " +
@@ -100,6 +114,59 @@ namespace WindowsFormsApp1
             foreach (string[] v in views)
                 if (!existing.Exists(delegate (string n) { return string.Equals(n, v[0], StringComparison.OrdinalIgnoreCase); }))
                     Exec(v[1]);
+
+            if (existing.Exists(delegate (string n) { return string.Equals(n, "vOrderItemsCalc", StringComparison.OrdinalIgnoreCase); }))
+                Exec("DROP VIEW vOrderItemsCalc");
+        }
+
+        private static void EnsureOrderItemLineSumQuery()
+        {
+            Type engineType = Type.GetTypeFromProgID("DAO.DBEngine.120");
+            if (engineType == null)
+                throw new InvalidOperationException("Не найден DAO DBEngine. Для сохранения SQL-запроса UPDATE в Access установите Microsoft Access Database Engine.");
+
+            object engine = null;
+            object database = null;
+            object queryDefs = null;
+            object queryDef = null;
+            try
+            {
+                engine = Activator.CreateInstance(engineType);
+                database = engineType.InvokeMember("OpenDatabase", BindingFlags.InvokeMethod, null, engine,
+                    new object[] { DbPath, false, false, "" });
+                queryDefs = database.GetType().InvokeMember("QueryDefs", BindingFlags.GetProperty, null, database, null);
+                int count = Convert.ToInt32(queryDefs.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, queryDefs, null));
+                for (int i = 0; i < count; i++)
+                {
+                    object candidate = queryDefs.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, queryDefs,
+                        new object[] { i });
+                    string name = Convert.ToString(candidate.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, candidate, null));
+                    if (string.Equals(name, OrderItemLineSumQueryName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        queryDef = candidate;
+                        break;
+                    }
+                    Marshal.ReleaseComObject(candidate);
+                }
+
+                if (queryDef == null)
+                    queryDef = database.GetType().InvokeMember("CreateQueryDef", BindingFlags.InvokeMethod, null, database,
+                        new object[] { OrderItemLineSumQueryName, OrderItemLineSumQuerySql });
+                else
+                    queryDef.GetType().InvokeMember("SQL", BindingFlags.SetProperty, null, queryDef,
+                        new object[] { OrderItemLineSumQuerySql });
+            }
+            finally
+            {
+                if (database != null)
+                {
+                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
+                    Marshal.ReleaseComObject(database);
+                }
+                if (queryDef != null) Marshal.ReleaseComObject(queryDef);
+                if (queryDefs != null) Marshal.ReleaseComObject(queryDefs);
+                if (engine != null) Marshal.ReleaseComObject(engine);
+            }
         }
 
         /// <summary>Создаёт пустой .accdb через ADOX (позднее связывание, без COM-ссылок в проекте).</summary>
@@ -132,12 +199,15 @@ namespace WindowsFormsApp1
                 "CREATE TABLE Batches (BatchID COUNTER PRIMARY KEY, MedicineID LONG NOT NULL, SupplierID LONG NOT NULL, SeriesNumber TEXT(30) NOT NULL, Quantity LONG NOT NULL, ReceiptDate DATETIME NOT NULL, ExpiryDate DATETIME NOT NULL)",
                 "CREATE TABLE Orders (OrderID COUNTER PRIMARY KEY, UserID LONG NOT NULL, OrderDate DATETIME NOT NULL, OrderStatus TEXT(20) NOT NULL)",
                 "CREATE TABLE OrderItems (ItemID COUNTER PRIMARY KEY, OrderID LONG NOT NULL, MedicineID LONG NOT NULL, Quantity LONG NOT NULL, UnitPrice CURRENCY NOT NULL, LineSum CURRENCY NOT NULL)",
+                "CREATE TABLE OrderBatchAllocations (AllocationID COUNTER PRIMARY KEY, ItemID LONG NOT NULL, BatchID LONG NOT NULL, Quantity LONG NOT NULL)",
                 "ALTER TABLE Medicines ADD CONSTRAINT fk_med_cat FOREIGN KEY (CategoryID) REFERENCES Categories (CategoryID)",
                 "ALTER TABLE Batches ADD CONSTRAINT fk_batch_med FOREIGN KEY (MedicineID) REFERENCES Medicines (MedicineID)",
                 "ALTER TABLE Batches ADD CONSTRAINT fk_batch_sup FOREIGN KEY (SupplierID) REFERENCES Suppliers (SupplierID)",
                 "ALTER TABLE Orders ADD CONSTRAINT fk_order_user FOREIGN KEY (UserID) REFERENCES Users (UserID)",
                 "ALTER TABLE OrderItems ADD CONSTRAINT fk_item_order FOREIGN KEY (OrderID) REFERENCES Orders (OrderID)",
-                "ALTER TABLE OrderItems ADD CONSTRAINT fk_item_med FOREIGN KEY (MedicineID) REFERENCES Medicines (MedicineID)"
+                "ALTER TABLE OrderItems ADD CONSTRAINT fk_item_med FOREIGN KEY (MedicineID) REFERENCES Medicines (MedicineID)",
+                "ALTER TABLE OrderBatchAllocations ADD CONSTRAINT fk_alloc_item FOREIGN KEY (ItemID) REFERENCES OrderItems (ItemID)",
+                "ALTER TABLE OrderBatchAllocations ADD CONSTRAINT fk_alloc_batch FOREIGN KEY (BatchID) REFERENCES Batches (BatchID)"
             };
             foreach (string sql in ddl) Exec(sql);
         }
@@ -241,8 +311,9 @@ namespace WindowsFormsApp1
                     int quantity = 1 + rnd.Next(0, 5);
                     decimal unitPrice = (decimal)meds[medIdx][3];
                     Exec("INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice, LineSum) VALUES (?, ?, ?, ?, ?)",
-                        orderId, medIdx + 1, quantity, unitPrice, quantity * unitPrice);
+                        orderId, medIdx + 1, quantity, unitPrice, 0m);
                 }
+                Exec("UPDATE OrderItems SET LineSum = Quantity * UnitPrice WHERE OrderID = ?", orderId);
             }
         }
     }

@@ -52,6 +52,8 @@ namespace WindowsFormsApp1
                 AddTab(tabs, "Поставщики", new SuppliersTab());
                 AddTab(tabs, "Партии на складе", new BatchesTab());
                 AddTab(tabs, "Заказы", new OrdersTab());
+                AddTab(tabs, "Отчёты", new SalesReportTab());
+                AddTab(tabs, "Контроль склада", new StockAlertsTab());
                 AddTab(tabs, "Конструктор таблиц", new TableBuilderTab());
             }
             catch (Exception ex)

@@ -54,6 +54,9 @@
     <Compile Include="Security.cs" />
     <Compile Include="Db.cs" />
     <Compile Include="DbInit.cs" />
+    <Compile Include="AdditionalTabs.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="Ui.cs" />
     <Compile Include="LoginForm.cs">
       <SubType>Form</SubType>
@@ -107,11 +110,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
-  </ItemGroup>
-  <ItemGroup>
-    <Content Include="PharmaWarehousedb\PharmaWarehouse.accdb">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </Content>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

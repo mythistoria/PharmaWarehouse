@@ -14,11 +14,11 @@ namespace WindowsFormsApp1
     public static partial class Db
     {
         public static readonly string DbPath =
-            Path.Combine(Application.StartupPath, "PharmaWarehousedb", "PharmaWarehouse.accdb");
+            Path.Combine(Application.StartupPath, "PharmaWarehouse.accdb");
 
         /// <summary>Таблицы, созданные программой. Их нельзя удалить из конструктора таблиц.</summary>
         public static readonly string[] CoreTables =
-            { "Users", "Categories", "Suppliers", "Medicines", "Batches", "Orders", "OrderItems" };
+            { "Users", "Categories", "Suppliers", "Medicines", "Batches", "Orders", "OrderItems", "OrderBatchAllocations" };
 
         private static string provider;
         // подключение бд
@@ -231,11 +231,16 @@ namespace WindowsFormsApp1
 
                     foreach (KeyValuePair<int, int> line in lines)
                     {
+                        int itemId;
                         using (OleDbCommand item = MakeCommand(conn, tx,
                             "INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice, LineSum) VALUES (?, ?, ?, ?, ?)",
-                            new object[] { orderId, line.Key, line.Value, prices[line.Key], line.Value * prices[line.Key] }))
+                            new object[] { orderId, line.Key, line.Value, prices[line.Key], 0m }))
                         {
                             item.ExecuteNonQuery();
+                        }
+                        using (OleDbCommand idCmd = MakeCommand(conn, tx, "SELECT @@IDENTITY", null))
+                        {
+                            itemId = Convert.ToInt32(idCmd.ExecuteScalar());
                         }
 
                         DataTable batches = QueryOn(conn, tx,
@@ -247,18 +252,98 @@ namespace WindowsFormsApp1
                             if (remaining <= 0) break;
                             int q = Convert.ToInt32(b["Quantity"]);
                             int take = Math.Min(q, remaining);
+                            int batchId = Convert.ToInt32(b["BatchID"]);
                             using (OleDbCommand upd = MakeCommand(conn, tx,
                                 "UPDATE Batches SET Quantity = ? WHERE BatchID = ?",
-                                new object[] { q - take, Convert.ToInt32(b["BatchID"]) }))
+                                new object[] { q - take, batchId }))
                             {
                                 upd.ExecuteNonQuery();
                             }
+                            using (OleDbCommand allocation = MakeCommand(conn, tx,
+                                "INSERT INTO OrderBatchAllocations (ItemID, BatchID, Quantity) VALUES (?, ?, ?)",
+                                new object[] { itemId, batchId, take }))
+                            {
+                                allocation.ExecuteNonQuery();
+                            }
                             remaining -= take;
                         }
+                        if (remaining > 0)
+                            throw new InvalidOperationException("Не удалось списать товар из партий: остаток изменился во время оформления заказа.");
+                    }
+
+                    using (OleDbCommand updateLineSums = MakeCommand(conn, tx,
+                        "UPDATE OrderItems SET LineSum = Quantity * UnitPrice WHERE OrderID = ?",
+                        new object[] { orderId }))
+                    {
+                        updateLineSums.ExecuteNonQuery();
                     }
 
                     tx.Commit();
                     return orderId;
+                }
+                catch
+                {
+                    tx.Rollback();
+                    throw;
+                }
+            }
+        }
+
+        /// <summary>Отменяет заказ, возвращая каждое списание в исходную партию в одной транзакции.</summary>
+        public static void CancelOrder(int orderId)
+        {
+            using (OleDbConnection conn = Open())
+            using (OleDbTransaction tx = conn.BeginTransaction())
+            {
+                try
+                {
+                    DataTable order = QueryOn(conn, tx,
+                        "SELECT OrderStatus FROM Orders WHERE OrderID = ?", new object[] { orderId });
+                    if (order.Rows.Count == 0)
+                        throw new InvalidOperationException("Заказ не найден.");
+                    string status = Convert.ToString(order.Rows[0]["OrderStatus"]);
+                    if (string.Equals(status, "Отменён", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Этот заказ уже отменён.");
+                    if (!string.Equals(status, "Новый", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Возврат товара разрешён только для заказа со статусом «Новый».");
+
+                    DataTable items = QueryOn(conn, tx,
+                        "SELECT ItemID, Quantity FROM OrderItems WHERE OrderID = ?", new object[] { orderId });
+                    foreach (DataRow item in items.Rows)
+                    {
+                        int itemId = Convert.ToInt32(item["ItemID"]);
+                        int expectedQuantity = Convert.ToInt32(item["Quantity"]);
+                        DataTable allocations = QueryOn(conn, tx,
+                            "SELECT BatchID, Quantity FROM OrderBatchAllocations WHERE ItemID = ?", new object[] { itemId });
+                        int allocatedQuantity = 0;
+                        foreach (DataRow allocation in allocations.Rows)
+                            allocatedQuantity += Convert.ToInt32(allocation["Quantity"]);
+                        if (allocatedQuantity != expectedQuantity)
+                            throw new InvalidOperationException(
+                                "Возврат невозможен: для позиции заказа №" + orderId + " нет полной истории списания партий. " +
+                                "Это старый заказ, созданный до включения учёта партий.");
+
+                        foreach (DataRow allocation in allocations.Rows)
+                        {
+                            using (OleDbCommand restore = MakeCommand(conn, tx,
+                                "UPDATE Batches SET Quantity = Quantity + ? WHERE BatchID = ?",
+                                new object[] { Convert.ToInt32(allocation["Quantity"]), Convert.ToInt32(allocation["BatchID"]) }))
+                            {
+                                if (restore.ExecuteNonQuery() != 1)
+                                    throw new InvalidOperationException("Партия из истории списания не найдена; возврат отменён.");
+                            }
+                        }
+                    }
+
+                    using (OleDbCommand cancel = MakeCommand(conn, tx,
+                        "UPDATE Orders SET OrderStatus = ? WHERE OrderID = ? AND OrderStatus <> ?",
+                        new object[] { "Отменён", orderId, "Отменён" }))
+                    {
+                        if (cancel.ExecuteNonQuery() != 1)
+                            throw new InvalidOperationException("Статус заказа изменился. Обновите список заказов и повторите операцию.");
+                    }
+
+                    tx.Commit();
                 }
                 catch
                 {
