@@ -12,6 +12,7 @@ namespace WindowsFormsApp1
             Text = "Склад фармацевтической фирмы — администратор: " + Session.FullName;
             Font = Ui.DefaultFont;
             StartPosition = FormStartPosition.CenterScreen;
+            Shown += delegate { ShowStockAlerts(); };
             ClientSize = new Size(1200, 720);
             MinimumSize = new Size(1000, 600);
 
@@ -53,12 +54,30 @@ namespace WindowsFormsApp1
                 AddTab(tabs, "Партии на складе", new BatchesTab());
                 AddTab(tabs, "Заказы", new OrdersTab());
                 AddTab(tabs, "Отчёты", new SalesReportTab());
+                AddTab(tabs, "Аналитика", new SalesAnalyticsTab());
                 AddTab(tabs, "Контроль склада", new StockAlertsTab());
                 AddTab(tabs, "Конструктор таблиц", new TableBuilderTab());
             }
             catch (Exception ex)
             {
                 Ui.Error("Ошибка загрузки данных: " + ex.Message);
+            }
+        }
+
+        private void ShowStockAlerts()
+        {
+            try
+            {
+                System.Data.DataTable expiryAlerts = StockAlertsTab.GetExpiryAlerts();
+                System.Data.DataTable lowStockAlerts = StockAlertsTab.GetLowStockAlerts(20);
+                if (expiryAlerts.Rows.Count == 0 && lowStockAlerts.Rows.Count == 0) return;
+
+                using (StockAlertsDialog dialog = new StockAlertsDialog(expiryAlerts, lowStockAlerts))
+                    dialog.ShowDialog(this);
+            }
+            catch (Exception ex)
+            {
+                Ui.Error("Не удалось проверить складские предупреждения при входе: " + ex.Message);
             }
         }
 

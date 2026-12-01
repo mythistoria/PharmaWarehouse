@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Windows.Forms;
 
@@ -102,9 +103,13 @@ namespace WindowsFormsApp1
 
         protected override void UpdateRecord(int id)
         {
-            Db.Exec("UPDATE Medicines SET MedicineName = ?, CategoryID = ?, Manufacturer = ?, Price = ?, StorageConditions = ?, IsPrescription = ? WHERE MedicineID = ?",
-                txtName.Text.Trim(), Convert.ToInt32(cbCategory.SelectedValue), Ui.NullIfEmpty(txtManufacturer.Text),
-                nudPrice.Value, Ui.NullIfEmpty(txtStorage.Text), chkRx.Checked, id);
+            UpdateChangedFields("Medicines", id,
+                new KeyValuePair<string, object>("MedicineName", txtName.Text.Trim()),
+                new KeyValuePair<string, object>("CategoryID", Convert.ToInt32(cbCategory.SelectedValue)),
+                new KeyValuePair<string, object>("Manufacturer", Ui.NullIfEmpty(txtManufacturer.Text)),
+                new KeyValuePair<string, object>("Price", nudPrice.Value),
+                new KeyValuePair<string, object>("StorageConditions", Ui.NullIfEmpty(txtStorage.Text)),
+                new KeyValuePair<string, object>("IsPrescription", chkRx.Checked));
         }
 
         protected override void DeleteRecord(int id)

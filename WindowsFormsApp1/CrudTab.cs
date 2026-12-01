@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Data.OleDb;
 using System.Windows.Forms;
@@ -12,6 +13,7 @@ namespace WindowsFormsApp1
         protected DataGridView grid = new DataGridView();
         protected TableLayoutPanel fields = Ui.FieldPanel();
         protected int currentId;
+        private Dictionary<string, object> selectedValues;
 
         protected abstract string IdColumn { get; }
         protected abstract DataTable LoadTable();
@@ -42,7 +44,7 @@ namespace WindowsFormsApp1
             buttons.Controls.Add(Ui.Btn("Добавить", delegate { Run(Add); }));
             buttons.Controls.Add(Ui.Btn("Сохранить изменения", delegate { Run(Save); }));
             buttons.Controls.Add(Ui.Btn("Удалить", delegate { Run(Remove); }));
-            buttons.Controls.Add(Ui.Btn("Очистить поля", delegate { currentId = 0; ClearFields(); }));
+            buttons.Controls.Add(Ui.Btn("Очистить поля", delegate { currentId = 0; selectedValues = null; ClearFields(); }));
 
             // порядок добавления важен для Dock: сначала нижний элемент, затем верхний
             right.Controls.Add(buttons);
@@ -60,6 +62,7 @@ namespace WindowsFormsApp1
             if (t.Rows.Count == 0)
             {
                 currentId = 0;
+                selectedValues = null;
                 ClearFields();
             }
         }
@@ -69,7 +72,41 @@ namespace WindowsFormsApp1
             if (grid.CurrentRow == null || grid.CurrentRow.DataBoundItem == null) return;
             DataRow row = ((DataRowView)grid.CurrentRow.DataBoundItem).Row;
             currentId = Convert.ToInt32(row[IdColumn]);
+            selectedValues = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (DataColumn column in row.Table.Columns)
+                selectedValues[column.ColumnName] = row[column] is DBNull ? DBNull.Value : row[column];
             FillFields(row);
+        }
+
+        protected void UpdateChangedFields(string tableName, int id, params KeyValuePair<string, object>[] fields)
+        {
+            if (selectedValues == null)
+                throw new InvalidOperationException("Не удалось определить исходные значения записи. Выберите запись повторно.");
+
+            List<string> assignments = new List<string>();
+            List<object> parameters = new List<object>();
+            foreach (KeyValuePair<string, object> field in fields)
+            {
+                object original;
+                if (!selectedValues.TryGetValue(field.Key, out original))
+                    throw new InvalidOperationException("Поле «" + field.Key + "» отсутствует в исходной записи.");
+
+                object updated = field.Value == null ? DBNull.Value : field.Value;
+                bool originalNull = original == null || original is DBNull;
+                bool updatedNull = updated == null || updated is DBNull;
+                if (originalNull && updatedNull) continue;
+                if (!originalNull && !updatedNull && object.Equals(original, updated)) continue;
+
+                assignments.Add(Db.Q(field.Key) + " = ?");
+                parameters.Add(updated);
+            }
+
+            if (assignments.Count == 0) return;
+            parameters.Add(id);
+            int affected = Db.Exec("UPDATE " + Db.Q(tableName) + " SET " + string.Join(", ", assignments.ToArray()) +
+                " WHERE " + Db.Q(IdColumn) + " = ?", parameters.ToArray());
+            if (affected != 1)
+                throw new InvalidOperationException("Запись не обновлена. Возможно, она была удалена или изменена другим пользователем.");
         }
 
         private void Run(Action action)

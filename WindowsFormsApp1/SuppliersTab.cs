@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Windows.Forms;
 
@@ -69,8 +70,10 @@ namespace WindowsFormsApp1
 
         protected override void UpdateRecord(int id)
         {
-            Db.Exec("UPDATE Suppliers SET SupplierName = ?, Phone = ?, Email = ? WHERE SupplierID = ?",
-                txtName.Text.Trim(), Ui.NullIfEmpty(txtPhone.Text), Ui.NullIfEmpty(txtEmail.Text), id);
+            UpdateChangedFields("Suppliers", id,
+                new KeyValuePair<string, object>("SupplierName", txtName.Text.Trim()),
+                new KeyValuePair<string, object>("Phone", Ui.NullIfEmpty(txtPhone.Text)),
+                new KeyValuePair<string, object>("Email", Ui.NullIfEmpty(txtEmail.Text)));
         }
 
         protected override void DeleteRecord(int id)

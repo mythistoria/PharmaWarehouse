@@ -86,16 +86,16 @@ namespace WindowsFormsApp1
             TableLayoutPanel f = Ui.FieldPanel();
             txtTableName.MaxLength = 41;
             cbParent.DropDownStyle = ComboBoxStyle.DropDownList;
-            Ui.AddField(f, "Имя таблицы", txtTableName);
-            Ui.AddField(f, "Связать с таблицей", cbParent);
+            Ui.AddField(f, "Имя главной таблицы", txtTableName);
+            Ui.AddField(f, "Подчинённая таблица", cbParent);
             t.Controls.Add(f, 0, 1);
 
             Label hint = new Label();
             hint.AutoSize = true;
             hint.Margin = new Padding(8, 0, 8, 4);
             hint.MaximumSize = new System.Drawing.Size(520, 0);
-            hint.Text = "Ключевое поле (счётчик) добавляется автоматически. При выборе родительской таблицы " +
-                        "создаётся поле-ссылка на её первичный ключ и связь (внешний ключ).";
+            hint.Text = "Отметьте ключевой столбец; если не отмечать — добавится автоматический ID. При выборе существующей " +
+                        "таблицы новая таблица станет главной, а в выбранную таблицу добавится внешний ключ на неё.";
             t.Controls.Add(hint, 0, 2);
             t.Controls.Add(Ui.Lbl("Поля таблицы (имя, тип, размер для текста):"), 0, 3);
 
@@ -115,7 +115,10 @@ namespace WindowsFormsApp1
             DataGridViewTextBoxColumn cSize = new DataGridViewTextBoxColumn();
             cSize.HeaderText = "Размер (текст)";
             cSize.Name = "FieldSize";
-            gridColumns.Columns.AddRange(new DataGridViewColumn[] { cName, cType, cSize });
+            DataGridViewCheckBoxColumn cPrimaryKey = new DataGridViewCheckBoxColumn();
+            cPrimaryKey.HeaderText = "Первичный ключ";
+            cPrimaryKey.Name = "IsPrimaryKey";
+            gridColumns.Columns.AddRange(new DataGridViewColumn[] { cName, cType, cSize, cPrimaryKey });
             t.Controls.Add(gridColumns, 0, 4);
 
             FlowLayoutPanel b = new FlowLayoutPanel();
@@ -173,12 +176,26 @@ namespace WindowsFormsApp1
                 Ui.Warn("Основные таблицы системы удалять нельзя. Можно удалять только созданные в конструкторе.");
                 return;
             }
-            if (!Ui.Confirm("Удалить таблицу «" + name + "» вместе со всеми данными?")) return;
             try
             {
-                Db.Exec("DROP TABLE " + Db.Q(name));
+                List<RelationColumnInfo> columnsToDrop = Db.GetRelationColumnsToDrop(name);
+                StringBuilder confirmation = new StringBuilder();
+                confirmation.Append("Удалить таблицу «").Append(name).Append("» и все её данные?");
+                if (columnsToDrop.Count > 0)
+                {
+                    confirmation.Append("\n\nТакже будут удалены связи и созданные для них столбцы в других таблицах:");
+                    foreach (RelationColumnInfo column in columnsToDrop)
+                    {
+                        confirmation.Append("\n• ").Append(column.TableName).Append('.').Append(column.ColumnName);
+                        if (column.RowsWithData > 0)
+                            confirmation.Append(" (значения есть в ").Append(column.RowsWithData).Append(" строках)");
+                    }
+                }
+                if (!Ui.Confirm(confirmation.ToString())) return;
+
+                Db.DropTableAndRelations(name);
                 RefreshTables();
-                Ui.Info("Таблица удалена.");
+                Ui.Info("Сначала удалены связи, затем их внешние ключи, после этого — таблица.");
             }
             catch (Exception ex)
             {
@@ -201,75 +218,125 @@ namespace WindowsFormsApp1
                 return;
             }
 
-            string pkName = name + "ID";
-            List<string> used = new List<string>();
-            used.Add(pkName.ToLowerInvariant());
-            StringBuilder cols = new StringBuilder();
-            cols.Append(Db.Q(pkName) + " COUNTER PRIMARY KEY");
-
-            // поле-ссылка на родительскую таблицу
+            gridColumns.EndEdit();
             string parent = cbParent.SelectedIndex > 0 ? Convert.ToString(cbParent.SelectedItem) : null;
-            string parentPk = null;
+            string pkName = null;
+            string pkSqlType = null;
+            int selectedPrimaryKeys = 0;
+            foreach (DataGridViewRow row in gridColumns.Rows)
+            {
+                if (row.IsNewRow || !Convert.ToBoolean(row.Cells["IsPrimaryKey"].Value ?? false)) continue;
+                selectedPrimaryKeys++;
+                pkName = Convert.ToString(row.Cells["FieldName"].Value);
+                string fieldType = Convert.ToString(row.Cells["FieldType"].Value);
+                pkSqlType = SqlType(fieldType, Convert.ToString(row.Cells["FieldSize"].Value), pkName);
+                if (pkSqlType == null) return;
+                if (pkSqlType == "DOUBLE" || pkSqlType == "YESNO")
+                {
+                    Ui.Warn("Для первичного ключа выберите текст, целое число, деньги или дату.");
+                    return;
+                }
+            }
+            if (selectedPrimaryKeys > 1)
+            {
+                Ui.Warn("Выберите только один первичный ключ.");
+                return;
+            }
+
+            bool useGeneratedKey = selectedPrimaryKeys == 0;
+            if (useGeneratedKey)
+            {
+                pkName = name + "ID";
+                pkSqlType = "COUNTER";
+            }
+
+            List<string> used = new List<string>();
+            List<string> definitions = new List<string>();
+            if (useGeneratedKey)
+            {
+                used.Add(pkName.ToLowerInvariant());
+                definitions.Add(Db.Q(pkName) + " COUNTER PRIMARY KEY");
+            }
+
+            foreach (DataGridViewRow row in gridColumns.Rows)
+            {
+                if (row.IsNewRow) continue;
+                string fieldName = Convert.ToString(row.Cells["FieldName"].Value);
+                fieldName = fieldName == null ? "" : fieldName.Trim();
+                string fieldType = Convert.ToString(row.Cells["FieldType"].Value);
+                bool isPrimaryKey = Convert.ToBoolean(row.Cells["IsPrimaryKey"].Value ?? false);
+                if (fieldName.Length == 0 && fieldType.Length == 0) continue;
+
+                if (!IdentRegex.IsMatch(fieldName))
+                {
+                    Ui.Warn("Недопустимое имя поля: «" + fieldName + "». Используйте буквы, цифры и «_».");
+                    return;
+                }
+                if (used.Contains(fieldName.ToLowerInvariant()))
+                {
+                    Ui.Warn("Имя поля повторяется: «" + fieldName + "».");
+                    return;
+                }
+                string sqlType = SqlType(fieldType, Convert.ToString(row.Cells["FieldSize"].Value), fieldName);
+                if (sqlType == null) return;
+                used.Add(fieldName.ToLowerInvariant());
+                definitions.Add(Db.Q(fieldName) + " " + sqlType + (isPrimaryKey ? " PRIMARY KEY" : ""));
+            }
+
+            string foreignKeyName = null;
+            string foreignKeyType = pkSqlType == "COUNTER" ? "LONG" : pkSqlType;
             if (parent != null)
             {
-                parentPk = Db.GetPrimaryKey(parent);
-                if (parentPk == null)
-                {
-                    Ui.Warn("У таблицы «" + parent + "» нет первичного ключа, связь создать нельзя.");
-                    return;
-                }
-                if (used.Contains(parentPk.ToLowerInvariant()))
-                {
-                    Ui.Warn("Имя поля-ссылки совпадает с ключом новой таблицы. Выберите другое имя таблицы.");
-                    return;
-                }
-                used.Add(parentPk.ToLowerInvariant());
-                cols.Append(", " + Db.Q(parentPk) + " LONG");
+                List<string> parentColumns = Db.GetColumnNames(parent);
+                foreignKeyName = UniqueFieldName(name + "ID", parentColumns);
             }
 
-            foreach (DataGridViewRow r in gridColumns.Rows)
-            {
-                if (r.IsNewRow) continue;
-                string fname = Convert.ToString(r.Cells["FieldName"].Value);
-                fname = fname == null ? "" : fname.Trim();
-                string ftype = Convert.ToString(r.Cells["FieldType"].Value);
-                if (fname.Length == 0 && ftype.Length == 0) continue;
-
-                if (!IdentRegex.IsMatch(fname))
-                {
-                    Ui.Warn("Недопустимое имя поля: «" + fname + "». Используйте буквы, цифры и «_».");
-                    return;
-                }
-                if (used.Contains(fname.ToLowerInvariant()))
-                {
-                    Ui.Warn("Имя поля повторяется: «" + fname + "».");
-                    return;
-                }
-                string sqlType = SqlType(ftype, Convert.ToString(r.Cells["FieldSize"].Value), fname);
-                if (sqlType == null) return;
-                used.Add(fname.ToLowerInvariant());
-                cols.Append(", " + Db.Q(fname) + " " + sqlType);
-            }
-
+            bool tableCreated = false;
+            bool foreignColumnAdded = false;
             try
             {
-                Db.Exec("CREATE TABLE " + Db.Q(name) + " (" + cols + ")");
+                Db.Exec("CREATE TABLE " + Db.Q(name) + " (" + string.Join(", ", definitions.ToArray()) + ")");
+                tableCreated = true;
                 if (parent != null)
                 {
-                    Db.Exec("ALTER TABLE " + Db.Q(name) + " ADD CONSTRAINT " + Db.Q("fk_" + name + "_" + parent) +
-                            " FOREIGN KEY (" + Db.Q(parentPk) + ") REFERENCES " + Db.Q(parent) + " (" + Db.Q(parentPk) + ")");
+                    Db.Exec("ALTER TABLE " + Db.Q(parent) + " ADD COLUMN " + Db.Q(foreignKeyName) + " " + foreignKeyType);
+                    foreignColumnAdded = true;
+                    Db.CreateAccessRelation(name, parent, pkName, foreignKeyName);
                 }
+
                 txtTableName.Clear();
                 gridColumns.Rows.Clear();
                 RefreshTables();
                 lstTables.SelectedItem = name;
-                Ui.Info("Таблица «" + name + "» создана" + (parent != null ? " и связана с «" + parent + "»." : "."));
+                Ui.Info("Таблица «" + name + "» создана" + (parent != null ? " и связана с «" + parent + "» через поле «" + foreignKeyName + "»." : ".") +
+                    "\nФайл базы данных: " + Db.DbPath);
             }
             catch (Exception ex)
             {
-                Ui.Error("Не удалось создать таблицу: " + ex.Message);
+                string message = "Не удалось создать таблицу: " + ex.Message;
+                try
+                {
+                    if (tableCreated) Db.DropTableAndRelations(name);
+                    if (foreignColumnAdded)
+                        Db.Exec("ALTER TABLE " + Db.Q(parent) + " DROP COLUMN " + Db.Q(foreignKeyName));
+                }
+                catch (Exception cleanupError)
+                {
+                    message += "\nТакже не удалось полностью отменить изменения схемы: " + cleanupError.Message;
+                }
+                Ui.Error(message);
                 RefreshTables();
             }
+        }
+
+        private static string UniqueFieldName(string candidate, List<string> existingColumns)
+        {
+            string result = candidate;
+            int suffix = 2;
+            while (existingColumns.Exists(delegate (string column)
+                { return string.Equals(column, result, StringComparison.OrdinalIgnoreCase); }))
+                result = candidate + "_" + suffix++;
+            return result;
         }
 
         private static string SqlType(string type, string sizeText, string fieldName)

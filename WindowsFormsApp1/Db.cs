@@ -9,6 +9,13 @@ using System.Windows.Forms;
 
 namespace WindowsFormsApp1
 {
+    public sealed class RelationColumnInfo
+    {
+        public string TableName { get; set; }
+        public string ColumnName { get; set; }
+        public int RowsWithData { get; set; }
+    }
+
     /// <summary>Работа с базой данных MS Access (.accdb) через OleDb.
     /// Все запросы выполняются с параметрами (защита от SQL-инъекций).</summary>
     public static partial class Db
@@ -178,6 +185,19 @@ namespace WindowsFormsApp1
                 if (t.Rows.Count == 0) return null;
                 return Convert.ToString(t.Rows[0]["COLUMN_NAME"]);
             }
+        }
+
+        public static List<string> GetColumnNames(string table)
+        {
+            List<string> result = new List<string>();
+            using (OleDbConnection conn = Open())
+            {
+                DataTable columns = conn.GetOleDbSchemaTable(OleDbSchemaGuid.Columns,
+                    new object[] { null, null, table, null });
+                foreach (DataRow row in columns.Rows)
+                    result.Add(Convert.ToString(row["COLUMN_NAME"]));
+            }
+            return result;
         }
 
         /// <summary>Заключает идентификатор в квадратные скобки (имя уже проверено регулярным выражением).</summary>
@@ -351,6 +371,223 @@ namespace WindowsFormsApp1
                     throw;
                 }
             }
+        }
+
+        /// <summary>Создаёт сохраняемую в Access связь от новой главной таблицы к существующей подчинённой.</summary>
+        public static void CreateAccessRelation(string primaryTable, string foreignTable, string primaryKey, string foreignKey)
+        {
+            Type engineType = GetDaoEngineType();
+            object engine = null;
+            object database = null;
+            object relations = null;
+            object relation = null;
+            object fields = null;
+            object field = null;
+            try
+            {
+                engine = Activator.CreateInstance(engineType);
+                database = engineType.InvokeMember("OpenDatabase", BindingFlags.InvokeMethod, null, engine,
+                    new object[] { DbPath, false, false, "" });
+                relations = database.GetType().InvokeMember("Relations", BindingFlags.GetProperty, null, database, null);
+
+                string relationName = "rel_" + foreignTable + "_" + primaryTable;
+                int suffix = 2;
+                while (RelationExists(relations, relationName))
+                    relationName = "rel_" + foreignTable + "_" + primaryTable + "_" + suffix++;
+
+                relation = database.GetType().InvokeMember("CreateRelation", BindingFlags.InvokeMethod, null, database,
+                    new object[] { relationName, primaryTable, foreignTable, 0 });
+                fields = relation.GetType().InvokeMember("Fields", BindingFlags.GetProperty, null, relation, null);
+                field = relation.GetType().InvokeMember("CreateField", BindingFlags.InvokeMethod, null, relation,
+                    new object[] { primaryKey });
+                field.GetType().InvokeMember("ForeignName", BindingFlags.SetProperty, null, field,
+                    new object[] { foreignKey });
+                fields.GetType().InvokeMember("Append", BindingFlags.InvokeMethod, null, fields,
+                    new object[] { field });
+                relations.GetType().InvokeMember("Append", BindingFlags.InvokeMethod, null, relations,
+                    new object[] { relation });
+            }
+            finally
+            {
+                if (field != null) Marshal.ReleaseComObject(field);
+                if (fields != null) Marshal.ReleaseComObject(fields);
+                if (relation != null) Marshal.ReleaseComObject(relation);
+                if (relations != null) Marshal.ReleaseComObject(relations);
+                if (database != null)
+                {
+                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
+                    Marshal.ReleaseComObject(database);
+                }
+                if (engine != null) Marshal.ReleaseComObject(engine);
+            }
+        }
+
+        public static List<RelationColumnInfo> GetRelationColumnsToDrop(string table)
+        {
+            List<RelationColumnInfo> result = new List<RelationColumnInfo>();
+            Type engineType = GetDaoEngineType();
+            object engine = null;
+            object database = null;
+            object relations = null;
+            try
+            {
+                engine = Activator.CreateInstance(engineType);
+                database = engineType.InvokeMember("OpenDatabase", BindingFlags.InvokeMethod, null, engine,
+                    new object[] { DbPath, false, false, "" });
+                relations = database.GetType().InvokeMember("Relations", BindingFlags.GetProperty, null, database, null);
+
+                int count = Convert.ToInt32(relations.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, relations, null));
+                for (int i = 0; i < count; i++)
+                {
+                    object relation = relations.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, relations,
+                        new object[] { i });
+                    try
+                    {
+                        string primary = Convert.ToString(relation.GetType().InvokeMember("Table", BindingFlags.GetProperty, null, relation, null));
+                        string foreign = Convert.ToString(relation.GetType().InvokeMember("ForeignTable", BindingFlags.GetProperty, null, relation, null));
+                        if (!string.Equals(primary, table, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(foreign, table, StringComparison.OrdinalIgnoreCase)) continue;
+
+                        object relationFields = relation.GetType().InvokeMember("Fields", BindingFlags.GetProperty, null, relation, null);
+                        try
+                        {
+                            int fieldCount = Convert.ToInt32(relationFields.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, relationFields, null));
+                            for (int fieldIndex = 0; fieldIndex < fieldCount; fieldIndex++)
+                            {
+                                object relationField = relationFields.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, relationFields,
+                                    new object[] { fieldIndex });
+                                try
+                                {
+                                    string foreignColumn = Convert.ToString(relationField.GetType().InvokeMember("ForeignName", BindingFlags.GetProperty, null, relationField, null));
+                                    if (!IsGeneratedForeignKeyName(table, foreignColumn)) continue;
+                                    RelationColumnInfo info = new RelationColumnInfo();
+                                    info.TableName = foreign;
+                                    info.ColumnName = foreignColumn;
+                                    info.RowsWithData = Convert.ToInt32(Scalar("SELECT COUNT(*) FROM " + Q(foreign) + " WHERE " + Q(foreignColumn) + " IS NOT NULL"));
+                                    result.Add(info);
+                                }
+                                finally
+                                {
+                                    Marshal.ReleaseComObject(relationField);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.ReleaseComObject(relationFields);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(relation);
+                    }
+                }
+            }
+            finally
+            {
+                if (relations != null) Marshal.ReleaseComObject(relations);
+                if (database != null)
+                {
+                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
+                    Marshal.ReleaseComObject(database);
+                }
+                if (engine != null) Marshal.ReleaseComObject(engine);
+            }
+            return result;
+        }
+
+        public static void DropTableAndRelations(string table)
+        {
+            List<RelationColumnInfo> columnsToDrop = GetRelationColumnsToDrop(table);
+            Type engineType = GetDaoEngineType();
+            object engine = null;
+            object database = null;
+            object relations = null;
+            try
+            {
+                engine = Activator.CreateInstance(engineType);
+                database = engineType.InvokeMember("OpenDatabase", BindingFlags.InvokeMethod, null, engine,
+                    new object[] { DbPath, false, false, "" });
+                relations = database.GetType().InvokeMember("Relations", BindingFlags.GetProperty, null, database, null);
+
+                List<string> relationNames = new List<string>();
+                int count = Convert.ToInt32(relations.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, relations, null));
+                for (int i = 0; i < count; i++)
+                {
+                    object relation = relations.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, relations,
+                        new object[] { i });
+                    try
+                    {
+                        string primary = Convert.ToString(relation.GetType().InvokeMember("Table", BindingFlags.GetProperty, null, relation, null));
+                        string foreign = Convert.ToString(relation.GetType().InvokeMember("ForeignTable", BindingFlags.GetProperty, null, relation, null));
+                        if (string.Equals(primary, table, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(foreign, table, StringComparison.OrdinalIgnoreCase))
+                            relationNames.Add(Convert.ToString(relation.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, relation, null)));
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(relation);
+                    }
+                }
+
+                foreach (string relationName in relationNames)
+                    relations.GetType().InvokeMember("Delete", BindingFlags.InvokeMethod, null, relations,
+                        new object[] { relationName });
+            }
+            finally
+            {
+                if (relations != null) Marshal.ReleaseComObject(relations);
+                if (database != null)
+                {
+                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
+                    Marshal.ReleaseComObject(database);
+                }
+                if (engine != null) Marshal.ReleaseComObject(engine);
+            }
+
+            foreach (RelationColumnInfo column in columnsToDrop)
+                Exec("ALTER TABLE " + Q(column.TableName) + " DROP COLUMN " + Q(column.ColumnName));
+
+            Exec("DROP TABLE " + Q(table));
+        }
+
+        private static bool IsGeneratedForeignKeyName(string primaryTable, string foreignColumn)
+        {
+            string prefix = primaryTable + "ID";
+            if (string.Equals(foreignColumn, prefix, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!foreignColumn.StartsWith(prefix + "_", StringComparison.OrdinalIgnoreCase)) return false;
+            string suffix = foreignColumn.Substring(prefix.Length + 1);
+            int number;
+            return int.TryParse(suffix, out number) && number >= 2;
+        }
+
+        private static bool RelationExists(object relations, string relationName)
+        {
+            int count = Convert.ToInt32(relations.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, relations, null));
+            for (int i = 0; i < count; i++)
+            {
+                object relation = relations.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, relations,
+                    new object[] { i });
+                try
+                {
+                    string name = Convert.ToString(relation.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, relation, null));
+                    if (string.Equals(name, relationName, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(relation);
+                }
+            }
+            return false;
+        }
+
+        private static Type GetDaoEngineType()
+        {
+            Type engineType = Type.GetTypeFromProgID("DAO.DBEngine.120");
+            if (engineType == null) engineType = Type.GetTypeFromProgID("DAO.DBEngine.160");
+            if (engineType == null)
+                throw new InvalidOperationException("Не найден DAO DBEngine. Установите Microsoft Access Database Engine для работы со связями Access.");
+            return engineType;
         }
     }
 }
