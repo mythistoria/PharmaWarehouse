@@ -9,8 +9,11 @@ namespace WindowsFormsApp1
     public class RegisterForm : Form
     {
         private TextBox txtLogin, txtPassword, txtConfirm, txtFullName, txtOrg;
+
+        /// <summary>Логин пользователя, успешно созданного в этом окне.</summary>
         public string RegisteredLogin;
 
+        /// <summary>Создаёт окно регистрации обычного пользователя.</summary>
         public RegisterForm()
         {
             Text = "Регистрация";

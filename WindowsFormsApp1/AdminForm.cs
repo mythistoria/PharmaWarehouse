@@ -7,6 +7,7 @@ namespace WindowsFormsApp1
     /// <summary>Рабочее окно администратора.</summary>
     public class AdminForm : Form
     {
+        /// <summary>Создаёт рабочее окно администратора со всеми административными вкладками.</summary>
         public AdminForm()
         {
             Text = "Склад фармацевтической фирмы — администратор: " + Session.FullName;

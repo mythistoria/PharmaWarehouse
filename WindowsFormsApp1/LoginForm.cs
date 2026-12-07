@@ -11,6 +11,7 @@ namespace WindowsFormsApp1
         private TextBox txtLogin;
         private TextBox txtPassword;
 
+        /// <summary>Создаёт окно авторизации пользователя.</summary>
         public LoginForm()
         {
             Text = "Склад фармацевтической фирмы — вход";

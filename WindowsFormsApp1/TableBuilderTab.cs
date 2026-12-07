@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Data.OleDb;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -22,6 +21,7 @@ namespace WindowsFormsApp1
         private static readonly string[] TypeNames =
             { "Текст", "Целое число", "Дробное число", "Деньги", "Дата", "Да/Нет" };
 
+        /// <summary>Создаёт вкладку конструктора и удаления пользовательских таблиц.</summary>
         public TableBuilderTab()
         {
             Dock = DockStyle.Fill;
@@ -38,7 +38,6 @@ namespace WindowsFormsApp1
             RefreshTables();
         }
 
-        // ---- левая часть: список таблиц и предпросмотр ----
         private Control BuildLeft()
         {
             TableLayoutPanel t = new TableLayoutPanel();
@@ -67,7 +66,6 @@ namespace WindowsFormsApp1
             return t;
         }
 
-        // ---- правая часть: конструктор ----
         private Control BuildRight()
         {
             TableLayoutPanel t = new TableLayoutPanel();
@@ -129,7 +127,6 @@ namespace WindowsFormsApp1
             return t;
         }
 
-        // ---- работа со списком ----
         private void RefreshTables()
         {
             try
@@ -157,7 +154,6 @@ namespace WindowsFormsApp1
             if (name == null) { gridPreview.DataSource = null; return; }
             try
             {
-                // имя взято из списка таблиц самой БД, дополнительно экранируется скобками
                 gridPreview.DataSource = Db.Query("SELECT * FROM " + Db.Q(name));
             }
             catch (Exception ex)
@@ -178,24 +174,26 @@ namespace WindowsFormsApp1
             }
             try
             {
-                List<RelationColumnInfo> columnsToDrop = Db.GetRelationColumnsToDrop(name);
-                StringBuilder confirmation = new StringBuilder();
-                confirmation.Append("Удалить таблицу «").Append(name).Append("» и все её данные?");
-                if (columnsToDrop.Count > 0)
+                bool deleted = Db.DropTableAndRelations(name, delegate (List<RelationColumnInfo> columnsToDrop)
                 {
-                    confirmation.Append("\n\nТакже будут удалены связи и созданные для них столбцы в других таблицах:");
-                    foreach (RelationColumnInfo column in columnsToDrop)
+                    StringBuilder confirmation = new StringBuilder();
+                    confirmation.Append("Удалить таблицу «").Append(name).Append("» и все её данные?");
+                    if (columnsToDrop.Count > 0)
                     {
-                        confirmation.Append("\n• ").Append(column.TableName).Append('.').Append(column.ColumnName);
-                        if (column.RowsWithData > 0)
-                            confirmation.Append(" (значения есть в ").Append(column.RowsWithData).Append(" строках)");
+                        confirmation.Append("\n\nТакже будут удалены ограничения и созданные для них столбцы в других таблицах:");
+                        foreach (RelationColumnInfo column in columnsToDrop)
+                        {
+                            confirmation.Append("\n• ").Append(column.TableName).Append('.').Append(column.ColumnName);
+                            if (column.RowsWithData > 0)
+                                confirmation.Append(" (значения есть в ").Append(column.RowsWithData).Append(" строках)");
+                        }
                     }
-                }
-                if (!Ui.Confirm(confirmation.ToString())) return;
+                    return Ui.Confirm(confirmation.ToString());
+                });
+                if (!deleted) return;
 
-                Db.DropTableAndRelations(name);
                 RefreshTables();
-                Ui.Info("Сначала удалены связи, затем их внешние ключи, после этого — таблица.");
+                Ui.Info("Сначала удалены ограничения, затем их внешние ключи, после этого — таблица.");
             }
             catch (Exception ex)
             {
@@ -203,7 +201,6 @@ namespace WindowsFormsApp1
             }
         }
 
-        // ---- создание таблицы ----
         private void CreateTable()
         {
             string name = txtTableName.Text.Trim();

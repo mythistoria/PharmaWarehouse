@@ -14,6 +14,7 @@ namespace WindowsFormsApp1
 
         protected override string IdColumn { get { return "SupplierID"; } }
 
+        /// <summary>Создаёт вкладку управления поставщиками.</summary>
         public SuppliersTab()
         {
             txtName.MaxLength = 100;

@@ -15,15 +15,30 @@ namespace WindowsFormsApp1
         protected int currentId;
         private Dictionary<string, object> selectedValues;
 
+        /// <summary>Имя столбца первичного ключа редактируемой таблицы.</summary>
         protected abstract string IdColumn { get; }
+
+        /// <summary>Загружает данные для таблицы интерфейса.</summary>
         protected abstract DataTable LoadTable();
+
+        /// <summary>Настраивает заголовки и отображение столбцов после загрузки данных.</summary>
         protected abstract void ConfigureGrid();
+
+        /// <summary>Заполняет поля ввода значениями выбранной записи.</summary>
         protected abstract void FillFields(DataRow row);
+
+        /// <summary>Очищает поля ввода.</summary>
         protected abstract void ClearFields();
+
         /// <summary>Возвращает текст ошибки или null, если данные корректны.</summary>
         protected abstract string ValidateFields();
+        /// <summary>Добавляет запись из текущих значений полей.</summary>
         protected abstract void InsertRecord();
+
+        /// <summary>Обновляет указанную запись значениями полей.</summary>
         protected abstract void UpdateRecord(int id);
+
+        /// <summary>Удаляет указанную запись.</summary>
         protected abstract void DeleteRecord(int id);
 
         /// <summary>Вызывается в конструкторе наследника после создания полей ввода.</summary>
@@ -54,17 +69,16 @@ namespace WindowsFormsApp1
             Controls.Add(right);
         }
 
+        /// <summary>Перезагружает таблицу и сбрасывает выбор прежней записи.</summary>
         public virtual void RefreshData()
         {
-            DataTable t = LoadTable();
-            grid.DataSource = t;
+            currentId = 0;
+            selectedValues = null;
+            ClearFields();
+
+            DataTable table = LoadTable();
+            grid.DataSource = table;
             ConfigureGrid();
-            if (t.Rows.Count == 0)
-            {
-                currentId = 0;
-                selectedValues = null;
-                ClearFields();
-            }
         }
 
         private void Grid_SelectionChanged(object sender, EventArgs e)
@@ -78,6 +92,7 @@ namespace WindowsFormsApp1
             FillFields(row);
         }
 
+        /// <summary>Обновляет только те столбцы записи, значения которых отличаются от выбранных из базы.</summary>
         protected void UpdateChangedFields(string tableName, int id, params KeyValuePair<string, object>[] fields)
         {
             if (selectedValues == null)
@@ -154,9 +169,9 @@ namespace WindowsFormsApp1
             {
                 DeleteRecord(currentId);
             }
-            catch (OleDbException)
+            catch (OleDbException ex)
             {
-                Ui.Error("Запись нельзя удалить: на неё ссылаются записи в других таблицах (партии, заказы и т. д.).");
+                Ui.Error("Не удалось удалить запись. Возможно, на неё ссылаются записи в других таблицах.\n\n" + ex.Message);
                 return;
             }
             currentId = 0;

@@ -1,5 +1,4 @@
 using System;
-using System.Data;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -8,8 +7,10 @@ namespace WindowsFormsApp1
     /// <summary>Вспомогательные методы оформления интерфейса.</summary>
     public static class Ui
     {
+        /// <summary>Базовый шрифт интерфейса.</summary>
         public static readonly Font DefaultFont = new Font("Segoe UI", 9.5f);
 
+        /// <summary>Применяет стандартное оформление таблицы данных.</summary>
         public static void StyleGrid(DataGridView g)
         {
             g.Dock = DockStyle.Fill;
@@ -27,21 +28,25 @@ namespace WindowsFormsApp1
             g.EnableHeadersVisualStyles = true;
         }
 
+        /// <summary>Задаёт отображаемый заголовок столбца, если он присутствует в таблице.</summary>
         public static void Header(DataGridView g, string column, string text)
         {
             if (g.Columns.Contains(column)) g.Columns[column].HeaderText = text;
         }
 
+        /// <summary>Скрывает столбец, если он присутствует в таблице.</summary>
         public static void Hide(DataGridView g, string column)
         {
             if (g.Columns.Contains(column)) g.Columns[column].Visible = false;
         }
 
+        /// <summary>Задаёт формат отображения значений столбца.</summary>
         public static void Format(DataGridView g, string column, string format)
         {
             if (g.Columns.Contains(column)) g.Columns[column].DefaultCellStyle.Format = format;
         }
 
+        /// <summary>Создаёт автоматически подстраивающуюся кнопку и подписывает её на обработчик.</summary>
         public static Button Btn(string text, EventHandler onClick)
         {
             Button b = new Button();
@@ -53,6 +58,7 @@ namespace WindowsFormsApp1
             return b;
         }
 
+        /// <summary>Создаёт метку с заданным текстом.</summary>
         public static Label Lbl(string text)
         {
             Label l = new Label();
@@ -62,6 +68,7 @@ namespace WindowsFormsApp1
             return l;
         }
 
+        /// <summary>Создаёт панель для размещения подписей и полей ввода.</summary>
         public static TableLayoutPanel FieldPanel()
         {
             TableLayoutPanel t = new TableLayoutPanel();
@@ -74,6 +81,7 @@ namespace WindowsFormsApp1
             return t;
         }
 
+        /// <summary>Добавляет подписанное поле ввода в следующую строку панели.</summary>
         public static void AddField(TableLayoutPanel t, string label, Control c)
         {
             Label l = new Label();
@@ -89,6 +97,7 @@ namespace WindowsFormsApp1
             t.Controls.Add(c, 1, row);
         }
 
+        /// <summary>Возвращает null для пустой строки, иначе её значение без внешних пробелов.</summary>
         public static object NullIfEmpty(string s)
         {
             if (s == null) return null;
@@ -96,21 +105,25 @@ namespace WindowsFormsApp1
             return s.Length == 0 ? null : s;
         }
 
+        /// <summary>Показывает информационное сообщение.</summary>
         public static void Info(string text)
         {
             MessageBox.Show(text, "Информация", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
+        /// <summary>Показывает предупреждение.</summary>
         public static void Warn(string text)
         {
             MessageBox.Show(text, "Внимание", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
+        /// <summary>Показывает сообщение об ошибке.</summary>
         public static void Error(string text)
         {
             MessageBox.Show(text, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
+        /// <summary>Запрашивает подтверждение пользователя и возвращает его выбор.</summary>
         public static bool Confirm(string text)
         {
             return MessageBox.Show(text, "Подтверждение", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;

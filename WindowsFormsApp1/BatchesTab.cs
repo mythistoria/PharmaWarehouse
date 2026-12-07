@@ -18,6 +18,7 @@ namespace WindowsFormsApp1
 
         protected override string IdColumn { get { return "BatchID"; } }
 
+        /// <summary>Создаёт вкладку управления складскими партиями.</summary>
         public BatchesTab()
         {
             cbMedicine.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -58,7 +59,6 @@ namespace WindowsFormsApp1
 
         protected override DataTable LoadTable()
         {
-            // DaysLeft — вычисляемое поле (дней до окончания срока годности)
             return Db.Query(
                 "SELECT b.BatchID, b.MedicineID, b.SupplierID, m.MedicineName, s.SupplierName, b.SeriesNumber, b.Quantity, " +
                 "b.ReceiptDate, b.ExpiryDate, b.DaysLeft " +

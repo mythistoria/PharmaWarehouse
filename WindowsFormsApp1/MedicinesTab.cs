@@ -17,6 +17,7 @@ namespace WindowsFormsApp1
 
         protected override string IdColumn { get { return "MedicineID"; } }
 
+        /// <summary>Создаёт вкладку управления каталогом препаратов.</summary>
         public MedicinesTab()
         {
             txtName.MaxLength = 100;

@@ -10,7 +10,6 @@ namespace WindowsFormsApp1
     /// <summary>Рабочее окно пользователя: каталог с фильтрами, корзина, создание заказа, история заказов.</summary>
     public class UserForm : Form
     {
-        // фильтры
         private TextBox txtName;
         private ComboBox cbCategory, cbRx;
         private NumericUpDown nudMin, nudMax;
@@ -21,6 +20,7 @@ namespace WindowsFormsApp1
         private Label lblTotal;
         private DataTable cart;
 
+        /// <summary>Создаёт пользовательское окно каталога, корзины и истории заказов.</summary>
         public UserForm()
         {
             Text = "Склад фармацевтической фирмы — " + Session.FullName;
@@ -96,8 +96,6 @@ namespace WindowsFormsApp1
             return p;
         }
 
-        // ---------------- Вкладка «Каталог» ----------------
-
         private void BuildCatalogTab(TabPage page)
         {
             TableLayoutPanel t = new TableLayoutPanel();
@@ -111,7 +109,6 @@ namespace WindowsFormsApp1
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             page.Controls.Add(t);
 
-            // --- панель фильтров ---
             FlowLayoutPanel f = new FlowLayoutPanel();
             f.Dock = DockStyle.Fill;
             f.AutoSize = true;
@@ -167,12 +164,10 @@ namespace WindowsFormsApp1
             f.Controls.Add(Ui.Btn("Сбросить", delegate { ResetFilters(); }));
             t.Controls.Add(f, 0, 0);
 
-            // --- каталог ---
             gridCatalog = new DataGridView();
             Ui.StyleGrid(gridCatalog);
             t.Controls.Add(gridCatalog, 0, 1);
 
-            // --- добавление в корзину ---
             FlowLayoutPanel add = new FlowLayoutPanel();
             add.Dock = DockStyle.Fill;
             add.AutoSize = true;
@@ -187,7 +182,6 @@ namespace WindowsFormsApp1
             add.Controls.Add(Ui.Btn("Добавить в корзину", delegate { AddToCart(); }));
             t.Controls.Add(add, 0, 2);
 
-            // --- корзина ---
             gridCart = new DataGridView();
             Ui.StyleGrid(gridCart);
             gridCart.DataSource = cart;
@@ -200,7 +194,6 @@ namespace WindowsFormsApp1
             Ui.Format(gridCart, "LineSum", "N2");
             t.Controls.Add(gridCart, 0, 3);
 
-            // --- итог и кнопки ---
             FlowLayoutPanel bottom = new FlowLayoutPanel();
             bottom.Dock = DockStyle.Fill;
             bottom.AutoSize = true;
@@ -216,8 +209,6 @@ namespace WindowsFormsApp1
 
             UpdateTotal();
         }
-
-        // ---- в поле поиска разрешены кириллические буквы и символы для дозировки ----
 
         private static bool IsCyrillic(char c)
         {
@@ -343,8 +334,6 @@ namespace WindowsFormsApp1
             SafeLoadCatalog();
         }
 
-        // ---------------- Корзина и заказ ----------------
-
         private void AddToCart()
         {
             if (gridCatalog.CurrentRow == null || gridCatalog.CurrentRow.DataBoundItem == null)
@@ -401,23 +390,24 @@ namespace WindowsFormsApp1
             foreach (DataRow r in cart.Rows)
                 lines.Add(new KeyValuePair<int, int>(Convert.ToInt32(r["MedicineID"]), Convert.ToInt32(r["Qty"])));
 
+            int orderId;
             try
             {
-                int orderId = Db.CreateOrder(Session.UserId, lines);
-                cart.Clear();
-                UpdateTotal();
-                Ui.Info("Заказ №" + orderId + " оформлен.");
-                LoadCatalog();
-                LoadOrders();
+                orderId = Db.CreateOrder(Session.UserId, lines);
             }
             catch (Exception ex)
             {
-                Ui.Error(ex.Message);
-                try { LoadCatalog(); } catch { }
+                Ui.Error("Не удалось оформить заказ: " + ex.Message);
+                SafeLoadCatalog();
+                return;
             }
-        }
 
-        // ---------------- Вкладка «Мои заказы» ----------------
+            cart.Clear();
+            UpdateTotal();
+            Ui.Info("Заказ №" + orderId + " оформлен.");
+            SafeLoadCatalog();
+            SafeLoadOrders();
+        }
 
         private void BuildOrdersTab(TabPage page)
         {
@@ -435,6 +425,18 @@ namespace WindowsFormsApp1
             split.Panel2.Controls.Add(gridItems);
 
             gridOrders.SelectionChanged += delegate { LoadOrderItems(); };
+        }
+
+        private void SafeLoadOrders()
+        {
+            try
+            {
+                LoadOrders();
+            }
+            catch (Exception ex)
+            {
+                Ui.Error("Заказ оформлен, но не удалось обновить список заказов: " + ex.Message);
+            }
         }
 
         private void LoadOrders()

@@ -13,6 +13,7 @@ namespace WindowsFormsApp1
         private const string OrderItemLineSumQuerySql =
             "PARAMETERS [pOrderID] Long; UPDATE OrderItems SET LineSum = Quantity * UnitPrice WHERE OrderID = [pOrderID];";
 
+        /// <summary>Создаёт или обновляет файл базы данных и необходимые объекты схемы.</summary>
         public static void Initialize()
         {
             bool created = false;
@@ -30,12 +31,20 @@ namespace WindowsFormsApp1
                     Seed();
                 }
             }
-            catch
+            catch (Exception initializationException)
             {
-                // Не оставляем недоделанный файл: при следующем запуске БД создастся заново.
                 if (created)
                 {
-                    try { File.Delete(DbPath); } catch { }
+                    try
+                    {
+                        File.Delete(DbPath);
+                    }
+                    catch (Exception cleanupException)
+                    {
+                        throw new AggregateException(
+                            "Не удалось подготовить базу данных и удалить неполный файл базы.",
+                            initializationException, cleanupException);
+                    }
                 }
                 throw;
             }
@@ -89,15 +98,12 @@ namespace WindowsFormsApp1
         {
             string[][] views =
             {
-                // итоговая сумма заказа = сумма по его позициям
                 new string[] { "vOrderTotals",
                     "CREATE VIEW vOrderTotals AS SELECT o.OrderID, o.UserID, o.OrderDate, o.OrderStatus, SUM(i.Quantity * i.UnitPrice) AS OrderTotal " +
                     "FROM Orders AS o LEFT JOIN OrderItems AS i ON i.OrderID = o.OrderID GROUP BY o.OrderID, o.UserID, o.OrderDate, o.OrderStatus" },
-                // дней до окончания срока годности партии
                 new string[] { "vBatchesCalc",
                     "CREATE VIEW vBatchesCalc AS SELECT BatchID, MedicineID, SupplierID, SeriesNumber, Quantity, ReceiptDate, ExpiryDate, " +
                     "DateDiff(\"d\", Date(), ExpiryDate) AS DaysLeft FROM Batches" },
-                // доступный остаток по неистёкшим партиям
                 new string[] { "vMedicineStock",
                     "CREATE VIEW vMedicineStock AS SELECT m.MedicineID, IIF(s.Qty IS NULL, 0, s.Qty) AS InStock " +
                     "FROM Medicines AS m LEFT JOIN (SELECT MedicineID, SUM(Quantity) AS Qty FROM Batches " +
@@ -121,9 +127,7 @@ namespace WindowsFormsApp1
 
         private static void EnsureOrderItemLineSumQuery()
         {
-            Type engineType = Type.GetTypeFromProgID("DAO.DBEngine.120");
-            if (engineType == null)
-                throw new InvalidOperationException("Не найден DAO DBEngine. Для сохранения SQL-запроса UPDATE в Access установите Microsoft Access Database Engine.");
+            Type engineType = GetDaoEngineType();
 
             object engine = null;
             object database = null;
@@ -140,13 +144,21 @@ namespace WindowsFormsApp1
                 {
                     object candidate = queryDefs.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, queryDefs,
                         new object[] { i });
-                    string name = Convert.ToString(candidate.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, candidate, null));
-                    if (string.Equals(name, OrderItemLineSumQueryName, StringComparison.OrdinalIgnoreCase))
+                    bool matched = false;
+                    try
                     {
-                        queryDef = candidate;
-                        break;
+                        string name = Convert.ToString(candidate.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, candidate, null));
+                        if (string.Equals(name, OrderItemLineSumQueryName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            queryDef = candidate;
+                            matched = true;
+                        }
                     }
-                    Marshal.ReleaseComObject(candidate);
+                    finally
+                    {
+                        if (!matched) Marshal.ReleaseComObject(candidate);
+                    }
+                    if (matched) break;
                 }
 
                 if (queryDef == null)
@@ -158,14 +170,32 @@ namespace WindowsFormsApp1
             }
             finally
             {
-                if (database != null)
+                try
                 {
-                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
-                    Marshal.ReleaseComObject(database);
+                    if (queryDef != null) Marshal.ReleaseComObject(queryDef);
+                    if (queryDefs != null) Marshal.ReleaseComObject(queryDefs);
                 }
-                if (queryDef != null) Marshal.ReleaseComObject(queryDef);
-                if (queryDefs != null) Marshal.ReleaseComObject(queryDefs);
-                if (engine != null) Marshal.ReleaseComObject(engine);
+                finally
+                {
+                    try
+                    {
+                        if (database != null)
+                        {
+                            try
+                            {
+                                database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
+                            }
+                            finally
+                            {
+                                Marshal.ReleaseComObject(database);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (engine != null) Marshal.ReleaseComObject(engine);
+                    }
+                }
             }
         }
 
@@ -221,7 +251,6 @@ namespace WindowsFormsApp1
 
         private static void Seed()
         {
-            // --- Пользователи (пароли хранятся только в виде хэша с солью) ---
             AddUser("admin", "Admin123!", "admin", "Администратор склада", "Склад фармацевтической фирмы");
             AddUser("user", "User123!", "user", "Иванов Иван Иванович", "Аптека №1");
             string[] names =
@@ -233,7 +262,6 @@ namespace WindowsFormsApp1
             for (int i = 0; i < names.Length; i++)
                 AddUser("pharmacy" + (i + 2), "User123!", "user", names[i], "Аптека №" + (i + 2));
 
-            // --- Категории ---
             string[] cats =
             {
                 "Антибиотики", "Обезболивающие и жаропонижающие", "Противовирусные", "Сердечно-сосудистые",
@@ -242,7 +270,6 @@ namespace WindowsFormsApp1
             };
             foreach (string c in cats) Exec("INSERT INTO Categories (CategoryName) VALUES (?)", c);
 
-            // --- Поставщики ---
             string[] sup =
             {
                 "ООО «Фармсклад»", "АО «Протек»", "ООО «Катрен»", "ООО «Роста»", "ООО «СИА Интернейшнл»",
@@ -252,7 +279,6 @@ namespace WindowsFormsApp1
                 Exec("INSERT INTO Suppliers (SupplierName, Phone, Email) VALUES (?, ?, ?)",
                     sup[i], "+7 (391) 200-00-" + (10 + i), "sales" + (i + 1) + "@supplier.example");
 
-            // --- Препараты: название, категория, производитель, цена, условия хранения, рецептурный ---
             object[][] meds =
             {
                 new object[] { "Амоксициллин 500 мг №16", 1, "Синтез", 185m, "Хранить при температуре до 25 °C", true },
@@ -278,7 +304,6 @@ namespace WindowsFormsApp1
                 Exec("INSERT INTO Medicines (MedicineName, CategoryID, Manufacturer, Price, StorageConditions, IsPrescription) VALUES (?, ?, ?, ?, ?, ?)",
                     m[0], m[1], m[2], m[3], m[4], m[5]);
 
-            // --- Партии: по одной на препарат + дополнительные, среди них истекающая и просроченная ---
             DateTime today = DateTime.Today;
             Random rnd = new Random(2026);
             int[] extraExpiryDays = { 20, -10, 400, 700 };
@@ -296,7 +321,6 @@ namespace WindowsFormsApp1
                     today.AddDays(-200), today.AddDays(extraExpiryDays[k]));
             }
 
-            // --- Заказы и позиции (12 заказов, в каждом по 2 позиции) ---
             string[] statuses = { "Новый", "Выполнен", "Выполнен", "Отменён" };
             for (int i = 0; i < 12; i++)
             {

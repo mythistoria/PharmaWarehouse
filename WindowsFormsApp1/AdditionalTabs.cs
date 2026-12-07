@@ -16,9 +16,12 @@ namespace WindowsFormsApp1
         private readonly Label lblSummary = new Label();
         private readonly DataGridView grid = new DataGridView();
         private DataTable reportData;
+        private DateTime reportFrom;
+        private DateTime reportTo;
         private int reportOrderCount;
         private decimal reportRevenue;
 
+        /// <summary>Создаёт вкладку отчётов о выполненных заказах.</summary>
         public SalesReportTab()
         {
             Dock = DockStyle.Fill;
@@ -70,16 +73,21 @@ namespace WindowsFormsApp1
                     "SELECT SUM(i.LineSum) FROM Orders AS o INNER JOIN OrderItems AS i ON i.OrderID = o.OrderID " +
                     "WHERE o.OrderStatus = ? AND o.OrderDate >= ? AND o.OrderDate < ?",
                     "Выполнен", from, toExclusive);
-                reportOrderCount = Convert.ToInt32(count.Rows[0][0]);
-                reportRevenue = total.Rows[0][0] is DBNull ? 0m : Convert.ToDecimal(total.Rows[0][0]);
+                int orderCount = Convert.ToInt32(count.Rows[0][0]);
+                decimal revenue = total.Rows[0][0] is DBNull ? 0m : Convert.ToDecimal(total.Rows[0][0]);
 
-                reportData = Db.Query(
+                DataTable newReportData = Db.Query(
                     "SELECT m.MedicineName, SUM(i.Quantity) AS UnitsSold, SUM(i.LineSum) AS Revenue " +
                     "FROM (Orders AS o INNER JOIN OrderItems AS i ON i.OrderID = o.OrderID) " +
                     "INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
                     "WHERE o.OrderStatus = ? AND o.OrderDate >= ? AND o.OrderDate < ? " +
                     "GROUP BY m.MedicineName ORDER BY SUM(i.LineSum) DESC",
                     "Выполнен", from, toExclusive);
+                reportData = newReportData;
+                reportFrom = from;
+                reportTo = dateTo.Value.Date;
+                reportOrderCount = orderCount;
+                reportRevenue = revenue;
                 grid.DataSource = reportData;
                 Ui.Header(grid, "MedicineName", "Препарат");
                 Ui.Header(grid, "UnitsSold", "Продано, шт.");
@@ -105,14 +113,14 @@ namespace WindowsFormsApp1
             {
                 dialog.Title = "Экспорт отчёта по продажам";
                 dialog.Filter = "CSV-файлы (*.csv)|*.csv";
-                dialog.FileName = "Отчёт_продаж_" + dateFrom.Value.ToString("yyyyMMdd") + "_" + dateTo.Value.ToString("yyyyMMdd") + ".csv";
+                dialog.FileName = "Отчёт_продаж_" + reportFrom.ToString("yyyyMMdd") + "_" + reportTo.ToString("yyyyMMdd") + ".csv";
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
 
                 try
                 {
                     using (StreamWriter writer = new StreamWriter(dialog.FileName, false, new UTF8Encoding(true)))
                     {
-                        writer.WriteLine("Период;" + dateFrom.Value.ToString("dd.MM.yyyy") + " - " + dateTo.Value.ToString("dd.MM.yyyy"));
+                        writer.WriteLine("Период;" + reportFrom.ToString("dd.MM.yyyy") + " - " + reportTo.ToString("dd.MM.yyyy"));
                         writer.WriteLine("Заказов;" + reportOrderCount);
                         writer.WriteLine("Выручка, руб.;" + reportRevenue.ToString("0.00", System.Globalization.CultureInfo.CurrentCulture));
                         writer.WriteLine();
@@ -135,18 +143,22 @@ namespace WindowsFormsApp1
 
         private static string Csv(object value)
         {
-            string text = Convert.ToString(value);
-            return "\"" + (text ?? "").Replace("\"", "\"\"") + "\"";
+            string text = Convert.ToString(value) ?? "";
+            string firstNonWhitespace = text.TrimStart();
+            if (firstNonWhitespace.Length > 0 && "=+-@".IndexOf(firstNonWhitespace[0]) >= 0)
+                text = "'" + text;
+            return "\"" + text.Replace("\"", "\"\"") + "\"";
         }
     }
 
-    /// <summary>Контроль партий с истёкшим/близким сроком годности и малого остатка.</summary>
+    /// <summary>Показывает предупреждения о сроках годности и низких остатках.</summary>
     public class StockAlertsTab : UserControl
     {
         private readonly DataGridView gridExpiry = new DataGridView();
         private readonly DataGridView gridStock = new DataGridView();
         private readonly NumericUpDown nudThreshold = new NumericUpDown();
 
+        /// <summary>Создаёт вкладку управления предупреждениями склада.</summary>
         public StockAlertsTab()
         {
             Dock = DockStyle.Fill;
@@ -187,6 +199,7 @@ namespace WindowsFormsApp1
             RefreshAlerts();
         }
 
+        /// <summary>Возвращает партии, срок годности которых истекает в течение ближайших 30 дней или уже истёк.</summary>
         public static DataTable GetExpiryAlerts()
         {
             DateTime expiryLimit = DateTime.Today.AddDays(30);
@@ -198,6 +211,7 @@ namespace WindowsFormsApp1
                 expiryLimit);
         }
 
+        /// <summary>Возвращает препараты с доступным остатком не выше указанного порога.</summary>
         public static DataTable GetLowStockAlerts(int threshold)
         {
             return Db.Query(
@@ -233,6 +247,7 @@ namespace WindowsFormsApp1
         }
     }
 
+    /// <summary>Отображает диаграммы выручки по препаратам и по месяцам.</summary>
     public class SalesAnalyticsTab : UserControl
     {
         private readonly DateTimePicker dateFrom = new DateTimePicker();
@@ -241,6 +256,7 @@ namespace WindowsFormsApp1
         private readonly SalesChartPanel chartByMonth = new SalesChartPanel("Динамика выручки по месяцам", false);
         private readonly Label summary = new Label();
 
+        /// <summary>Создаёт вкладку аналитики продаж.</summary>
         public SalesAnalyticsTab()
         {
             Dock = DockStyle.Fill;
@@ -335,12 +351,14 @@ namespace WindowsFormsApp1
         }
     }
 
+    /// <summary>Рисует диаграмму продаж в виде горизонтальных столбцов или линейного графика.</summary>
     public class SalesChartPanel : Panel
     {
         private readonly string title;
         private readonly bool horizontalBars;
         private List<KeyValuePair<string, decimal>> points = new List<KeyValuePair<string, decimal>>();
 
+        /// <summary>Создаёт диаграмму с заголовком и выбранным типом отображения.</summary>
         public SalesChartPanel(string title, bool horizontalBars)
         {
             this.title = title;
@@ -350,6 +368,7 @@ namespace WindowsFormsApp1
             MinimumSize = new Size(280, 220);
         }
 
+        /// <summary>Заменяет отображаемые подписи и значения диаграммы.</summary>
         public void SetPoints(List<KeyValuePair<string, decimal>> values)
         {
             points = values ?? new List<KeyValuePair<string, decimal>>();
@@ -454,8 +473,10 @@ namespace WindowsFormsApp1
         }
     }
 
+    /// <summary>Диалог с партиями, требующими внимания, и препаратами с низким остатком.</summary>
     public class StockAlertsDialog : Form
     {
+        /// <summary>Создаёт окно предупреждений из подготовленных наборов данных.</summary>
         public StockAlertsDialog(DataTable expiryAlerts, DataTable lowStockAlerts)
         {
             Text = "Предупреждения по складу";

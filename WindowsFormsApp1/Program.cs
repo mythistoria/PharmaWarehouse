@@ -3,6 +3,7 @@ using System.Windows.Forms;
 
 namespace WindowsFormsApp1
 {
+    /// <summary>Точка входа и управление циклами авторизации приложения.</summary>
     internal static class Program
     {
         [STAThread]

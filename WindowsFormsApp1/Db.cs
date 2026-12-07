@@ -9,10 +9,16 @@ using System.Windows.Forms;
 
 namespace WindowsFormsApp1
 {
+    /// <summary>Описывает внешний ключевой столбец, связанный с удаляемой таблицей.</summary>
     public sealed class RelationColumnInfo
     {
+        /// <summary>Имя таблицы, содержащей внешний ключ.</summary>
         public string TableName { get; set; }
+
+        /// <summary>Имя внешнего ключевого столбца.</summary>
         public string ColumnName { get; set; }
+
+        /// <summary>Количество строк, в которых столбец содержит значение.</summary>
         public int RowsWithData { get; set; }
     }
 
@@ -20,28 +26,33 @@ namespace WindowsFormsApp1
     /// Все запросы выполняются с параметрами (защита от SQL-инъекций).</summary>
     public static partial class Db
     {
+        /// <summary>Полный путь к файлу базы данных приложения.</summary>
         public static readonly string DbPath =
             Path.Combine(Application.StartupPath, "PharmaWarehouse.accdb");
 
-        /// <summary>Таблицы, созданные программой. Их нельзя удалить из конструктора таблиц.</summary>
+        /// <summary>Таблицы приложения, защищённые от удаления через конструктор.</summary>
         public static readonly string[] CoreTables =
             { "Users", "Categories", "Suppliers", "Medicines", "Batches", "Orders", "OrderItems", "OrderBatchAllocations" };
 
+        private static readonly object ProviderLock = new object();
         private static string provider;
-        // подключение бд
+
         private static string FindProvider()
         {
-            if (provider != null) return provider;
-            string[] candidates = { "Microsoft.ACE.OLEDB.16.0", "Microsoft.ACE.OLEDB.12.0" };
-            DataTable sources = new OleDbEnumerator().GetElements();
-            foreach (string c in candidates)
+            lock (ProviderLock)
             {
-                foreach (DataRow r in sources.Rows)
+                if (provider != null) return provider;
+                string[] candidates = { "Microsoft.ACE.OLEDB.16.0", "Microsoft.ACE.OLEDB.12.0" };
+                DataTable sources = new OleDbEnumerator().GetElements();
+                foreach (string candidate in candidates)
                 {
-                    if (string.Equals(Convert.ToString(r["SOURCES_NAME"]), c, StringComparison.OrdinalIgnoreCase))
+                    foreach (DataRow source in sources.Rows)
                     {
-                        provider = c;
-                        return provider;
+                        if (string.Equals(Convert.ToString(source["SOURCES_NAME"]), candidate, StringComparison.OrdinalIgnoreCase))
+                        {
+                            provider = candidate;
+                            return provider;
+                        }
                     }
                 }
             }
@@ -58,14 +69,21 @@ namespace WindowsFormsApp1
             get { return "Provider=" + FindProvider() + ";Data Source=" + DbPath + ";"; }
         }
 
+        /// <summary>Открывает соединение с базой данных; вызывающий код отвечает за его освобождение.</summary>
         public static OleDbConnection Open()
         {
-            OleDbConnection conn = new OleDbConnection(ConnectionString);
-            conn.Open();
-            return conn;
+            OleDbConnection connection = new OleDbConnection(ConnectionString);
+            try
+            {
+                connection.Open();
+                return connection;
+            }
+            catch
+            {
+                connection.Dispose();
+                throw;
+            }
         }
-
-        //Выполнение запросов
 
         private static void AddParams(OleDbCommand cmd, object[] values)
         {
@@ -115,12 +133,21 @@ namespace WindowsFormsApp1
 
         private static OleDbCommand MakeCommand(OleDbConnection conn, OleDbTransaction tx, string sql, object[] p)
         {
-            OleDbCommand cmd = new OleDbCommand(sql, conn);
-            if (tx != null) cmd.Transaction = tx;
-            AddParams(cmd, p);
-            return cmd;
+            OleDbCommand command = new OleDbCommand(sql, conn);
+            try
+            {
+                if (tx != null) command.Transaction = tx;
+                AddParams(command, p);
+                return command;
+            }
+            catch
+            {
+                command.Dispose();
+                throw;
+            }
         }
 
+        /// <summary>Выполняет параметризованный запрос и возвращает результат в таблице данных.</summary>
         public static DataTable Query(string sql, params object[] p)
         {
             using (OleDbConnection conn = Open())
@@ -140,6 +167,7 @@ namespace WindowsFormsApp1
             }
         }
 
+        /// <summary>Выполняет параметризованную команду и возвращает число затронутых строк.</summary>
         public static int Exec(string sql, params object[] p)
         {
             using (OleDbConnection conn = Open())
@@ -149,6 +177,7 @@ namespace WindowsFormsApp1
             }
         }
 
+        /// <summary>Выполняет параметризованный запрос и возвращает первое значение первой строки.</summary>
         public static object Scalar(string sql, params object[] p)
         {
             using (OleDbConnection conn = Open())
@@ -157,8 +186,6 @@ namespace WindowsFormsApp1
                 return cmd.ExecuteScalar();
             }
         }
-
-        //Служебное: список таблиц, ключи, имена
 
         /// <summary>Обычные (не системные) таблицы базы данных.</summary>
         public static List<string> GetTables()
@@ -187,6 +214,7 @@ namespace WindowsFormsApp1
             }
         }
 
+        /// <summary>Возвращает имена столбцов указанной таблицы.</summary>
         public static List<string> GetColumnNames(string table)
         {
             List<string> result = new List<string>();
@@ -200,18 +228,25 @@ namespace WindowsFormsApp1
             return result;
         }
 
-        /// <summary>Заключает идентификатор в квадратные скобки (имя уже проверено регулярным выражением).</summary>
+        /// <summary>Заключает имя таблицы или поля в квадратные скобки.</summary>
         public static string Q(string identifier)
         {
-            return "[" + identifier.Replace("]", "") + "]";
+            if (string.IsNullOrWhiteSpace(identifier))
+                throw new ArgumentException("Имя таблицы или поля не может быть пустым.", "identifier");
+            return "[" + identifier.Replace("]", "]]") + "]";
         }
 
-        // Создание заказа
-
-        /// <summary>Создаёт заказ: проверяет остатки, записывает позиции и списывает товар
-        /// с партий по принципу FEFO (первым уходит то, что раньше истекает). Всё в одной транзакции.</summary>
+        /// <summary>Создаёт заказ с текущей датой.</summary>
         public static int CreateOrder(int userId, List<KeyValuePair<int, int>> lines)
         {
+            return CreateOrder(userId, DateTime.Now, lines);
+        }
+
+        /// <summary>Создаёт заказ и списывает позиции с годных партий в порядке ближайшего срока годности.</summary>
+        public static int CreateOrder(int userId, DateTime orderDate, List<KeyValuePair<int, int>> lines)
+        {
+            if (userId <= 0) throw new ArgumentOutOfRangeException("userId");
+            ValidateOrderLines(lines);
             using (OleDbConnection conn = Open())
             using (OleDbTransaction tx = conn.BeginTransaction())
             {
@@ -220,26 +255,16 @@ namespace WindowsFormsApp1
                     Dictionary<int, decimal> prices = new Dictionary<int, decimal>();
                     foreach (KeyValuePair<int, int> line in lines)
                     {
-                        DataTable st = QueryOn(conn, tx,
-                            "SELECT SUM(Quantity) FROM Batches WHERE MedicineID = ? AND ExpiryDate >= Date()",
-                            new object[] { line.Key });
-                        int have = (st.Rows.Count == 0 || st.Rows[0][0] is DBNull) ? 0 : Convert.ToInt32(st.Rows[0][0]);
-                        if (have < line.Value)
-                        {
-                            DataTable nm = QueryOn(conn, tx,
-                                "SELECT MedicineName FROM Medicines WHERE MedicineID = ?", new object[] { line.Key });
-                            string title = nm.Rows.Count > 0 ? Convert.ToString(nm.Rows[0][0]) : "препарат";
-                            throw new InvalidOperationException(
-                                "Недостаточно товара на складе: " + title + " (доступно " + have + ", запрошено " + line.Value + ").");
-                        }
-                        DataTable pr = QueryOn(conn, tx,
+                        DataTable medicine = QueryOn(conn, tx,
                             "SELECT Price FROM Medicines WHERE MedicineID = ?", new object[] { line.Key });
-                        prices[line.Key] = Convert.ToDecimal(pr.Rows[0][0]);
+                        if (medicine.Rows.Count == 0)
+                            throw new InvalidOperationException("Препарат с идентификатором " + line.Key + " не найден.");
+                        prices.Add(line.Key, Convert.ToDecimal(medicine.Rows[0]["Price"]));
                     }
 
                     using (OleDbCommand ins = MakeCommand(conn, tx,
                         "INSERT INTO Orders (UserID, OrderDate, OrderStatus) VALUES (?, ?, ?)",
-                        new object[] { userId, DateTime.Now, "Новый" }))
+                        new object[] { userId, orderDate, "Новый" }))
                     {
                         ins.ExecuteNonQuery();
                     }
@@ -250,68 +275,187 @@ namespace WindowsFormsApp1
                     }
 
                     foreach (KeyValuePair<int, int> line in lines)
-                    {
-                        int itemId;
-                        using (OleDbCommand item = MakeCommand(conn, tx,
-                            "INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice, LineSum) VALUES (?, ?, ?, ?, ?)",
-                            new object[] { orderId, line.Key, line.Value, prices[line.Key], 0m }))
-                        {
-                            item.ExecuteNonQuery();
-                        }
-                        using (OleDbCommand idCmd = MakeCommand(conn, tx, "SELECT @@IDENTITY", null))
-                        {
-                            itemId = Convert.ToInt32(idCmd.ExecuteScalar());
-                        }
-
-                        DataTable batches = QueryOn(conn, tx,
-                            "SELECT BatchID, Quantity FROM Batches WHERE MedicineID = ? AND Quantity > 0 AND ExpiryDate >= Date() ORDER BY ExpiryDate, BatchID",
-                            new object[] { line.Key });
-                        int remaining = line.Value;
-                        foreach (DataRow b in batches.Rows)
-                        {
-                            if (remaining <= 0) break;
-                            int q = Convert.ToInt32(b["Quantity"]);
-                            int take = Math.Min(q, remaining);
-                            int batchId = Convert.ToInt32(b["BatchID"]);
-                            using (OleDbCommand upd = MakeCommand(conn, tx,
-                                "UPDATE Batches SET Quantity = ? WHERE BatchID = ?",
-                                new object[] { q - take, batchId }))
-                            {
-                                upd.ExecuteNonQuery();
-                            }
-                            using (OleDbCommand allocation = MakeCommand(conn, tx,
-                                "INSERT INTO OrderBatchAllocations (ItemID, BatchID, Quantity) VALUES (?, ?, ?)",
-                                new object[] { itemId, batchId, take }))
-                            {
-                                allocation.ExecuteNonQuery();
-                            }
-                            remaining -= take;
-                        }
-                        if (remaining > 0)
-                            throw new InvalidOperationException("Не удалось списать товар из партий: остаток изменился во время оформления заказа.");
-                    }
-
-                    using (OleDbCommand updateLineSums = MakeCommand(conn, tx,
-                        "UPDATE OrderItems SET LineSum = Quantity * UnitPrice WHERE OrderID = ?",
-                        new object[] { orderId }))
-                    {
-                        updateLineSums.ExecuteNonQuery();
-                    }
+                        AllocateOrderItem(conn, tx, orderId, line.Key, line.Value, prices[line.Key]);
 
                     tx.Commit();
                     return orderId;
                 }
-                catch
+                catch (Exception exception)
                 {
-                    tx.Rollback();
+                    RollbackTransaction(tx, exception);
                     throw;
                 }
             }
         }
 
-        /// <summary>Отменяет заказ, возвращая каждое списание в исходную партию в одной транзакции.</summary>
+        /// <summary>Изменяет новый заказ, его позиции и связанные складские списания в одной транзакции.</summary>
+        public static void UpdateOrder(int orderId, int userId, DateTime orderDate, List<KeyValuePair<int, int>> lines)
+        {
+            if (orderId <= 0) throw new ArgumentOutOfRangeException("orderId");
+            if (userId <= 0) throw new ArgumentOutOfRangeException("userId");
+            ValidateOrderLines(lines);
+            using (OleDbConnection conn = Open())
+            using (OleDbTransaction tx = conn.BeginTransaction())
+            {
+                try
+                {
+                    DataTable order = QueryOn(conn, tx,
+                        "SELECT OrderStatus FROM Orders WHERE OrderID = ?", new object[] { orderId });
+                    if (order.Rows.Count == 0) throw new InvalidOperationException("Заказ не найден.");
+                    if (!string.Equals(Convert.ToString(order.Rows[0]["OrderStatus"]), "Новый", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Редактировать можно только заказ со статусом «Новый».");
+
+                    DataTable oldItems = QueryOn(conn, tx,
+                        "SELECT ItemID, MedicineID, Quantity, UnitPrice FROM OrderItems WHERE OrderID = ?", new object[] { orderId });
+                    if (oldItems.Rows.Count == 0) throw new InvalidOperationException("В заказе нет позиций для редактирования.");
+                    Dictionary<int, decimal> prices = new Dictionary<int, decimal>();
+                    foreach (DataRow item in oldItems.Rows)
+                    {
+                        int medicineId = Convert.ToInt32(item["MedicineID"]);
+                        if (!prices.ContainsKey(medicineId)) prices.Add(medicineId, Convert.ToDecimal(item["UnitPrice"]));
+
+                        int itemId = Convert.ToInt32(item["ItemID"]);
+                        int expectedQuantity = Convert.ToInt32(item["Quantity"]);
+                        DataTable allocations = QueryOn(conn, tx,
+                            "SELECT BatchID, Quantity FROM OrderBatchAllocations WHERE ItemID = ?", new object[] { itemId });
+                        int allocatedQuantity = 0;
+                        foreach (DataRow allocation in allocations.Rows)
+                            allocatedQuantity += Convert.ToInt32(allocation["Quantity"]);
+                        if (allocatedQuantity != expectedQuantity)
+                            throw new InvalidOperationException("Нельзя редактировать этот заказ: отсутствует полная история списания по партиям.");
+
+                        foreach (DataRow allocation in allocations.Rows)
+                        {
+                            using (OleDbCommand restore = MakeCommand(conn, tx,
+                                "UPDATE Batches SET Quantity = Quantity + ? WHERE BatchID = ?",
+                                new object[] { Convert.ToInt32(allocation["Quantity"]), Convert.ToInt32(allocation["BatchID"]) }))
+                            {
+                                if (restore.ExecuteNonQuery() != 1)
+                                    throw new InvalidOperationException("Партия из истории списания не найдена; изменения заказа отменены.");
+                            }
+                        }
+                    }
+
+                    foreach (DataRow item in oldItems.Rows)
+                    {
+                        int itemId = Convert.ToInt32(item["ItemID"]);
+                        using (OleDbCommand deleteAllocations = MakeCommand(conn, tx,
+                            "DELETE FROM OrderBatchAllocations WHERE ItemID = ?", new object[] { itemId }))
+                            deleteAllocations.ExecuteNonQuery();
+                        using (OleDbCommand deleteItem = MakeCommand(conn, tx,
+                            "DELETE FROM OrderItems WHERE ItemID = ? AND OrderID = ?", new object[] { itemId, orderId }))
+                            if (deleteItem.ExecuteNonQuery() != 1)
+                                throw new InvalidOperationException("Не удалось заменить позицию заказа; изменения отменены.");
+                    }
+
+                    foreach (KeyValuePair<int, int> line in lines)
+                    {
+                        if (!prices.ContainsKey(line.Key))
+                        {
+                            DataTable price = QueryOn(conn, tx,
+                                "SELECT Price FROM Medicines WHERE MedicineID = ?", new object[] { line.Key });
+                            if (price.Rows.Count == 0) throw new InvalidOperationException("Препарат из заказа не найден.");
+                            prices.Add(line.Key, Convert.ToDecimal(price.Rows[0]["Price"]));
+                        }
+                        AllocateOrderItem(conn, tx, orderId, line.Key, line.Value, prices[line.Key]);
+                    }
+
+                    using (OleDbCommand updateOrder = MakeCommand(conn, tx,
+                        "UPDATE Orders SET UserID = ?, OrderDate = ? WHERE OrderID = ? AND OrderStatus = ?",
+                        new object[] { userId, orderDate, orderId, "Новый" }))
+                    {
+                        if (updateOrder.ExecuteNonQuery() != 1)
+                            throw new InvalidOperationException("Заказ изменился во время редактирования. Обновите список и повторите операцию.");
+                    }
+
+                    tx.Commit();
+                }
+                catch (Exception exception)
+                {
+                    RollbackTransaction(tx, exception);
+                    throw;
+                }
+            }
+        }
+
+        private static void RollbackTransaction(OleDbTransaction transaction, Exception operationException)
+        {
+            try
+            {
+                transaction.Rollback();
+            }
+            catch (Exception rollbackException)
+            {
+                throw new AggregateException(
+                    "Операция в базе данных завершилась ошибкой, и транзакцию не удалось отменить.",
+                    operationException, rollbackException);
+            }
+        }
+
+        private static void ValidateOrderLines(List<KeyValuePair<int, int>> lines)
+        {
+            if (lines == null || lines.Count == 0)
+                throw new InvalidOperationException("Добавьте хотя бы один препарат в заказ.");
+            HashSet<int> medicineIds = new HashSet<int>();
+            foreach (KeyValuePair<int, int> line in lines)
+            {
+                if (line.Key <= 0 || line.Value <= 0)
+                    throw new InvalidOperationException("Укажите препарат и количество больше нуля.");
+                if (!medicineIds.Add(line.Key))
+                    throw new InvalidOperationException("Каждый препарат должен встречаться в заказе только один раз.");
+            }
+        }
+
+        private static void AllocateOrderItem(OleDbConnection conn, OleDbTransaction tx, int orderId, int medicineId, int quantity, decimal unitPrice)
+        {
+            DataTable batches = QueryOn(conn, tx,
+                "SELECT BatchID, Quantity FROM Batches WHERE MedicineID = ? AND Quantity > 0 AND ExpiryDate >= Date() ORDER BY ExpiryDate, BatchID",
+                new object[] { medicineId });
+            int availableStock = 0;
+            foreach (DataRow batch in batches.Rows)
+                availableStock += Convert.ToInt32(batch["Quantity"]);
+            if (availableStock < quantity)
+            {
+                DataTable name = QueryOn(conn, tx, "SELECT MedicineName FROM Medicines WHERE MedicineID = ?", new object[] { medicineId });
+                string medicineName = name.Rows.Count == 0 ? "препарат" : Convert.ToString(name.Rows[0][0]);
+                throw new InvalidOperationException("Недостаточно товара на складе: " + medicineName + " (доступно " + availableStock + ", запрошено " + quantity + ").");
+            }
+
+            using (OleDbCommand insertItem = MakeCommand(conn, tx,
+                "INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice, LineSum) VALUES (?, ?, ?, ?, ?)",
+                new object[] { orderId, medicineId, quantity, unitPrice, quantity * unitPrice }))
+                insertItem.ExecuteNonQuery();
+            int itemId;
+            using (OleDbCommand identity = MakeCommand(conn, tx, "SELECT @@IDENTITY", null))
+                itemId = Convert.ToInt32(identity.ExecuteScalar());
+
+            int remaining = quantity;
+            foreach (DataRow batch in batches.Rows)
+            {
+                if (remaining <= 0) break;
+                int take = Math.Min(Convert.ToInt32(batch["Quantity"]), remaining);
+                int batchId = Convert.ToInt32(batch["BatchID"]);
+                using (OleDbCommand updateBatch = MakeCommand(conn, tx,
+                    "UPDATE Batches SET Quantity = ? WHERE BatchID = ? AND Quantity = ?",
+                    new object[] { Convert.ToInt32(batch["Quantity"]) - take, batchId, Convert.ToInt32(batch["Quantity"]) }))
+                {
+                    if (updateBatch.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("Остаток партии изменился. Обновите данные и повторите оформление.");
+                }
+                using (OleDbCommand allocation = MakeCommand(conn, tx,
+                    "INSERT INTO OrderBatchAllocations (ItemID, BatchID, Quantity) VALUES (?, ?, ?)",
+                    new object[] { itemId, batchId, take }))
+                    allocation.ExecuteNonQuery();
+                remaining -= take;
+            }
+            if (remaining > 0)
+                throw new InvalidOperationException("Не удалось полностью списать препарат из складских партий.");
+        }
+
+        /// <summary>Отменяет новый заказ и возвращает списанные количества в исходные партии.</summary>
         public static void CancelOrder(int orderId)
         {
+            if (orderId <= 0) throw new ArgumentOutOfRangeException("orderId");
             using (OleDbConnection conn = Open())
             using (OleDbTransaction tx = conn.BeginTransaction())
             {
@@ -356,8 +500,8 @@ namespace WindowsFormsApp1
                     }
 
                     using (OleDbCommand cancel = MakeCommand(conn, tx,
-                        "UPDATE Orders SET OrderStatus = ? WHERE OrderID = ? AND OrderStatus <> ?",
-                        new object[] { "Отменён", orderId, "Отменён" }))
+                        "UPDATE Orders SET OrderStatus = ? WHERE OrderID = ? AND OrderStatus = ?",
+                        new object[] { "Отменён", orderId, "Новый" }))
                     {
                         if (cancel.ExecuteNonQuery() != 1)
                             throw new InvalidOperationException("Статус заказа изменился. Обновите список заказов и повторите операцию.");
@@ -365,15 +509,15 @@ namespace WindowsFormsApp1
 
                     tx.Commit();
                 }
-                catch
+                catch (Exception exception)
                 {
-                    tx.Rollback();
+                    RollbackTransaction(tx, exception);
                     throw;
                 }
             }
         }
 
-        /// <summary>Создаёт сохраняемую в Access связь от новой главной таблицы к существующей подчинённой.</summary>
+        /// <summary>Создаёт сохранённую в Access связь от первичного ключа к внешнему.</summary>
         public static void CreateAccessRelation(string primaryTable, string foreignTable, string primaryKey, string foreignKey)
         {
             Type engineType = GetDaoEngineType();
@@ -413,142 +557,111 @@ namespace WindowsFormsApp1
                 if (fields != null) Marshal.ReleaseComObject(fields);
                 if (relation != null) Marshal.ReleaseComObject(relation);
                 if (relations != null) Marshal.ReleaseComObject(relations);
-                if (database != null)
+                try
                 {
-                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
-                    Marshal.ReleaseComObject(database);
-                }
-                if (engine != null) Marshal.ReleaseComObject(engine);
-            }
-        }
-
-        public static List<RelationColumnInfo> GetRelationColumnsToDrop(string table)
-        {
-            List<RelationColumnInfo> result = new List<RelationColumnInfo>();
-            Type engineType = GetDaoEngineType();
-            object engine = null;
-            object database = null;
-            object relations = null;
-            try
-            {
-                engine = Activator.CreateInstance(engineType);
-                database = engineType.InvokeMember("OpenDatabase", BindingFlags.InvokeMethod, null, engine,
-                    new object[] { DbPath, false, false, "" });
-                relations = database.GetType().InvokeMember("Relations", BindingFlags.GetProperty, null, database, null);
-
-                int count = Convert.ToInt32(relations.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, relations, null));
-                for (int i = 0; i < count; i++)
-                {
-                    object relation = relations.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, relations,
-                        new object[] { i });
-                    try
+                    if (database != null)
                     {
-                        string primary = Convert.ToString(relation.GetType().InvokeMember("Table", BindingFlags.GetProperty, null, relation, null));
-                        string foreign = Convert.ToString(relation.GetType().InvokeMember("ForeignTable", BindingFlags.GetProperty, null, relation, null));
-                        if (!string.Equals(primary, table, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(foreign, table, StringComparison.OrdinalIgnoreCase)) continue;
-
-                        object relationFields = relation.GetType().InvokeMember("Fields", BindingFlags.GetProperty, null, relation, null);
                         try
                         {
-                            int fieldCount = Convert.ToInt32(relationFields.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, relationFields, null));
-                            for (int fieldIndex = 0; fieldIndex < fieldCount; fieldIndex++)
-                            {
-                                object relationField = relationFields.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, relationFields,
-                                    new object[] { fieldIndex });
-                                try
-                                {
-                                    string foreignColumn = Convert.ToString(relationField.GetType().InvokeMember("ForeignName", BindingFlags.GetProperty, null, relationField, null));
-                                    if (!IsGeneratedForeignKeyName(table, foreignColumn)) continue;
-                                    RelationColumnInfo info = new RelationColumnInfo();
-                                    info.TableName = foreign;
-                                    info.ColumnName = foreignColumn;
-                                    info.RowsWithData = Convert.ToInt32(Scalar("SELECT COUNT(*) FROM " + Q(foreign) + " WHERE " + Q(foreignColumn) + " IS NOT NULL"));
-                                    result.Add(info);
-                                }
-                                finally
-                                {
-                                    Marshal.ReleaseComObject(relationField);
-                                }
-                            }
+                            database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
                         }
                         finally
                         {
-                            Marshal.ReleaseComObject(relationFields);
+                            Marshal.ReleaseComObject(database);
                         }
                     }
-                    finally
-                    {
-                        Marshal.ReleaseComObject(relation);
-                    }
+                }
+                finally
+                {
+                    if (engine != null) Marshal.ReleaseComObject(engine);
                 }
             }
-            finally
+        }
+
+        private static List<RelationColumnInfo> GetRelationColumnsToDrop(OleDbConnection conn, string table)
+        {
+            List<RelationColumnInfo> result = new List<RelationColumnInfo>();
+            DataTable foreignKeys = conn.GetOleDbSchemaTable(OleDbSchemaGuid.Foreign_Keys, null);
+            foreach (DataRow row in foreignKeys.Rows)
             {
-                if (relations != null) Marshal.ReleaseComObject(relations);
-                if (database != null)
+                string primary = Convert.ToString(row["PK_TABLE_NAME"]);
+                string foreign = Convert.ToString(row["FK_TABLE_NAME"]);
+                if (!string.Equals(primary, table, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(foreign, table, StringComparison.OrdinalIgnoreCase)) continue;
+
+                string foreignColumn = Convert.ToString(row["FK_COLUMN_NAME"]);
+                if (!IsGeneratedForeignKeyName(table, foreignColumn)) continue;
+
+                RelationColumnInfo info = new RelationColumnInfo();
+                info.TableName = foreign;
+                info.ColumnName = foreignColumn;
+                using (OleDbCommand command = conn.CreateCommand())
                 {
-                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
-                    Marshal.ReleaseComObject(database);
+                    command.CommandText = "SELECT COUNT(*) FROM " + Q(foreign) + " WHERE " + Q(foreignColumn) + " IS NOT NULL";
+                    info.RowsWithData = Convert.ToInt32(command.ExecuteScalar());
                 }
-                if (engine != null) Marshal.ReleaseComObject(engine);
+                result.Add(info);
             }
             return result;
         }
 
+        /// <summary>Удаляет пользовательскую таблицу, её внешние ключи и созданные приложением связанные столбцы.</summary>
         public static void DropTableAndRelations(string table)
         {
-            List<RelationColumnInfo> columnsToDrop = GetRelationColumnsToDrop(table);
-            Type engineType = GetDaoEngineType();
-            object engine = null;
-            object database = null;
-            object relations = null;
-            try
-            {
-                engine = Activator.CreateInstance(engineType);
-                database = engineType.InvokeMember("OpenDatabase", BindingFlags.InvokeMethod, null, engine,
-                    new object[] { DbPath, false, false, "" });
-                relations = database.GetType().InvokeMember("Relations", BindingFlags.GetProperty, null, database, null);
+            DropTableAndRelations(table, delegate { return true; });
+        }
 
-                List<string> relationNames = new List<string>();
-                int count = Convert.ToInt32(relations.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, relations, null));
-                for (int i = 0; i < count; i++)
+        /// <summary>Удаляет таблицу после подтверждения, передав подтверждению список удаляемых связанных столбцов.</summary>
+        public static bool DropTableAndRelations(string table, Func<List<RelationColumnInfo>, bool> confirm)
+        {
+            if (Array.Exists(CoreTables, delegate (string coreTable)
+                { return string.Equals(coreTable, table, StringComparison.OrdinalIgnoreCase); }))
+                throw new InvalidOperationException("Основные таблицы системы удалять нельзя.");
+            if (confirm == null) throw new ArgumentNullException("confirm");
+
+            using (OleDbConnection conn = Open())
+            {
+                List<RelationColumnInfo> columnsToDrop = GetRelationColumnsToDrop(conn, table);
+                if (!confirm(columnsToDrop)) return false;
+                DataTable foreignKeys = conn.GetOleDbSchemaTable(OleDbSchemaGuid.Foreign_Keys, null);
+                List<KeyValuePair<string, string>> constraints = new List<KeyValuePair<string, string>>();
+                foreach (DataRow row in foreignKeys.Rows)
                 {
-                    object relation = relations.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, relations,
-                        new object[] { i });
-                    try
+                    string primary = Convert.ToString(row["PK_TABLE_NAME"]);
+                    string foreign = Convert.ToString(row["FK_TABLE_NAME"]);
+                    if (!string.Equals(primary, table, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(foreign, table, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    string constraintName = Convert.ToString(row["FK_NAME"]);
+                    if (string.IsNullOrEmpty(constraintName))
+                        throw new InvalidOperationException("Не удалось определить имя ограничения внешнего ключа для таблицы «" + foreign + "».");
+
+                    bool alreadyAdded = constraints.Exists(delegate (KeyValuePair<string, string> item)
                     {
-                        string primary = Convert.ToString(relation.GetType().InvokeMember("Table", BindingFlags.GetProperty, null, relation, null));
-                        string foreign = Convert.ToString(relation.GetType().InvokeMember("ForeignTable", BindingFlags.GetProperty, null, relation, null));
-                        if (string.Equals(primary, table, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(foreign, table, StringComparison.OrdinalIgnoreCase))
-                            relationNames.Add(Convert.ToString(relation.GetType().InvokeMember("Name", BindingFlags.GetProperty, null, relation, null)));
-                    }
-                    finally
-                    {
-                        Marshal.ReleaseComObject(relation);
-                    }
+                        return string.Equals(item.Key, foreign, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(item.Value, constraintName, StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (!alreadyAdded) constraints.Add(new KeyValuePair<string, string>(foreign, constraintName));
                 }
 
-                foreach (string relationName in relationNames)
-                    relations.GetType().InvokeMember("Delete", BindingFlags.InvokeMethod, null, relations,
-                        new object[] { relationName });
+                foreach (KeyValuePair<string, string> constraint in constraints)
+                    ExecuteSchemaCommand(conn, "ALTER TABLE " + Q(constraint.Key) + " DROP CONSTRAINT " + Q(constraint.Value));
+
+                foreach (RelationColumnInfo column in columnsToDrop)
+                    ExecuteSchemaCommand(conn, "ALTER TABLE " + Q(column.TableName) + " DROP COLUMN " + Q(column.ColumnName));
+
+                ExecuteSchemaCommand(conn, "DROP TABLE " + Q(table));
+                return true;
             }
-            finally
+        }
+
+        private static void ExecuteSchemaCommand(OleDbConnection conn, string sql)
+        {
+            using (OleDbCommand command = conn.CreateCommand())
             {
-                if (relations != null) Marshal.ReleaseComObject(relations);
-                if (database != null)
-                {
-                    database.GetType().InvokeMember("Close", BindingFlags.InvokeMethod, null, database, null);
-                    Marshal.ReleaseComObject(database);
-                }
-                if (engine != null) Marshal.ReleaseComObject(engine);
+                command.CommandText = sql;
+                command.ExecuteNonQuery();
             }
-
-            foreach (RelationColumnInfo column in columnsToDrop)
-                Exec("ALTER TABLE " + Q(column.TableName) + " DROP COLUMN " + Q(column.ColumnName));
-
-            Exec("DROP TABLE " + Q(table));
         }
 
         private static bool IsGeneratedForeignKeyName(string primaryTable, string foreignColumn)
