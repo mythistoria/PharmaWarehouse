@@ -33,6 +33,7 @@
 	<Compile Include="OrderDraft.cs" />
 	<Compile Include="OrderLine.cs" />
 	<Compile Include="OrderStatus.cs" />
+	<Compile Include="BatchDraft.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

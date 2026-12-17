@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using PharmaWarehouse.Domain;
 
 namespace PharmaWarehouse.Application.Inventory
 {
@@ -52,16 +53,12 @@ namespace PharmaWarehouse.Application.Inventory
         private static BatchDraft ValidateAndNormalize(BatchDraft batch)
         {
             if (batch == null) throw new ArgumentNullException("batch");
-            if (batch.MedicineId <= 0) throw new ArgumentOutOfRangeException("batch.MedicineId");
-            if (batch.SupplierId <= 0) throw new ArgumentOutOfRangeException("batch.SupplierId");
-            if (string.IsNullOrWhiteSpace(batch.SeriesNumber))
-                throw new ArgumentException("Укажите номер серии.", "batch.SeriesNumber");
-            if (batch.Quantity <= 0) throw new ArgumentOutOfRangeException("batch.Quantity");
-            if (batch.ExpiryDate.Date <= batch.ReceiptDate.Date)
-                throw new ArgumentException("Срок годности должен быть позже даты поступления.", "batch.ExpiryDate");
+            PharmaWarehouse.Domain.BatchDraft domainBatch = new PharmaWarehouse.Domain.BatchDraft(
+                batch.MedicineId, batch.SupplierId, batch.SeriesNumber,
+                batch.Quantity, batch.ReceiptDate, batch.ExpiryDate);
 
-            return new BatchDraft(batch.MedicineId, batch.SupplierId, batch.SeriesNumber.Trim(), batch.Quantity,
-                batch.ReceiptDate.Date, batch.ExpiryDate.Date);
+            return new BatchDraft(domainBatch.MedicineId, domainBatch.SupplierId, domainBatch.SeriesNumber,
+                domainBatch.Quantity, domainBatch.ReceiptDate, domainBatch.ExpiryDate);
         }
 
         private static bool HasSameValues(BatchRecord original, BatchDraft updated)
