@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Data.OleDb;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PharmaWarehouse.Application.Orders;
+using PharmaWarehouse.Application.Users;
 using PharmaWarehouse.Infrastructure.Access;
 using PharmaWarehouse.Infrastructure.Access.Initialization;
 using PharmaWarehouse.Infrastructure.Access.Orders;
+using PharmaWarehouse.Infrastructure.Access.Security;
+using PharmaWarehouse.Infrastructure.Access.Users;
 
 namespace PharmaWarehouse.Application.Tests
 {
@@ -70,6 +74,41 @@ namespace PharmaWarehouse.Application.Tests
 
                 Assert.ThrowsExactly<InvalidOperationException>(() => service.CreateOrder(2, lines));
                 Assert.AreEqual(before.Count, service.GetOrders(2).Count);
+            }
+            finally
+            {
+                DeleteTempDatabase(databasePath);
+            }
+        }
+
+        [TestMethod]
+        public void Initialize_ConvertsLegacySeedAdminToPbkdf2()
+        {
+            string databasePath = CreateFreshDatabase();
+            try
+            {
+                Pbkdf2PasswordHasher hasher = new Pbkdf2PasswordHasher();
+                AccessConnectionFactory factory = new AccessConnectionFactory(databasePath);
+                using (OleDbConnection connection = factory.Open())
+                using (OleDbCommand update = connection.CreateCommand())
+                {
+                    update.CommandText = "UPDATE Users SET PasswordHash = ?, Salt = ? WHERE [Login] = ?";
+                    update.Parameters.Add(new OleDbParameter("hash", OleDbType.VarWChar) { Value = "legacy-hash" });
+                    update.Parameters.Add(new OleDbParameter("salt", OleDbType.VarWChar) { Value = "legacy-salt" });
+                    update.Parameters.Add(new OleDbParameter("login", OleDbType.VarWChar) { Value = "admin" });
+                    Assert.AreEqual(1, update.ExecuteNonQuery());
+                }
+
+                AccessDatabaseInitializer initializer = new AccessDatabaseInitializer(databasePath);
+                initializer.Initialize();
+
+                AccessUserRepository repository = new AccessUserRepository(factory);
+                UserCredential admin = repository.FindByLogin("admin");
+
+                Assert.IsNotNull(admin);
+                Assert.IsTrue(admin.Salt.StartsWith("PBKDF2-SHA256$", StringComparison.Ordinal));
+                Assert.IsTrue(hasher.Verify("Admin123!", admin.Salt, admin.PasswordHash));
+                Assert.IsFalse(hasher.Verify("wrong-password", admin.Salt, admin.PasswordHash));
             }
             finally
             {

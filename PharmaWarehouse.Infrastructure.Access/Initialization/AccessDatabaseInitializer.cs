@@ -61,7 +61,62 @@ namespace PharmaWarehouse.Infrastructure.Access.Initialization
                 throw;
             }
 
+            EnsureSeedPasswordFormat();
             ApplyMigrations();
+        }
+
+        private void EnsureSeedPasswordFormat()
+        {
+            Pbkdf2PasswordHasher passwordHasher = new Pbkdf2PasswordHasher();
+            KeyValuePair<string, string>[] knownUsers =
+            {
+                new KeyValuePair<string, string>("admin", "Admin123!"),
+                new KeyValuePair<string, string>("user", "User123!")
+            };
+
+            for (int i = 0; i < 9; i++)
+            {
+                string login = "pharmacy" + (i + 2);
+                knownUsers = Append(knownUsers, new KeyValuePair<string, string>(login, "User123!"));
+            }
+
+            foreach (KeyValuePair<string, string> knownUser in knownUsers)
+            {
+                using (OleDbConnection connection = Open())
+                using (OleDbCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT UserID, Salt FROM Users WHERE [Login] = ?";
+                    command.Parameters.Add(new OleDbParameter("login", OleDbType.VarWChar) { Value = knownUser.Key });
+                    using (OleDbDataReader reader = command.ExecuteReader())
+                    {
+                        if (!reader.Read()) continue;
+                        string salt = Convert.ToString(reader["Salt"]);
+                        if (salt.StartsWith("PBKDF2-SHA256$", StringComparison.Ordinal)) continue;
+                        int userId = Convert.ToInt32(reader["UserID"]);
+                        reader.Close();
+
+                        string newSalt = passwordHasher.CreateSalt();
+                        string newHash = passwordHasher.Hash(knownUser.Value, newSalt);
+                        using (OleDbCommand update = connection.CreateCommand())
+                        {
+                            update.CommandText = "UPDATE Users SET PasswordHash = ?, Salt = ? WHERE UserID = ?";
+                            update.Parameters.Add(new OleDbParameter("hash", OleDbType.VarWChar) { Value = newHash });
+                            update.Parameters.Add(new OleDbParameter("salt", OleDbType.VarWChar) { Value = newSalt });
+                            update.Parameters.Add(new OleDbParameter("id", OleDbType.Integer) { Value = userId });
+                            update.ExecuteNonQuery();
+                        }
+                    }
+                }
+            }
+        }
+
+        private static KeyValuePair<string, string>[] Append(
+            KeyValuePair<string, string>[] values, KeyValuePair<string, string> value)
+        {
+            KeyValuePair<string, string>[] result = new KeyValuePair<string, string>[values.Length + 1];
+            Array.Copy(values, result, values.Length);
+            result[result.Length - 1] = value;
+            return result;
         }
 
         private void ApplyMigrations()
