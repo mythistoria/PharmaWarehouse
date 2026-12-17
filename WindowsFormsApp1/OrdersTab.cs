@@ -2,12 +2,14 @@
 using System.Collections.Generic;
 using System.Data;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Orders;
 
 namespace WindowsFormsApp1
 {
     /// <summary>Администратор: создание, просмотр и редактирование заказов и их статусов.</summary>
     public class OrdersTab : UserControl
     {
+        private readonly IOrderService orderService;
         private DataGridView gridOrders = new DataGridView();
         private DataGridView gridItems = new DataGridView();
         private ComboBox cbStatus = new ComboBox();
@@ -17,8 +19,10 @@ namespace WindowsFormsApp1
         private int selectedCustomerId;
 
         /// <summary>Создаёт административную вкладку для управления заказами.</summary>
-        public OrdersTab()
+        public OrdersTab(IOrderService orderService)
         {
+            if (orderService == null) throw new ArgumentNullException("orderService");
+            this.orderService = orderService;
             Dock = DockStyle.Fill;
 
             SplitContainer split = new SplitContainer();
@@ -67,17 +71,15 @@ namespace WindowsFormsApp1
         {
             int keepOrderId = SelectedOrderId();
             cbCustomer.DisplayMember = "FullName";
-            cbCustomer.ValueMember = "UserID";
-            cbCustomer.DataSource = Db.Query("SELECT UserID, FullName FROM Users WHERE UserRole = ? ORDER BY FullName", "user");
-            gridOrders.DataSource = Db.Query(
-                "SELECT t.OrderID, t.UserID, t.OrderDate, u.FullName, u.Organization, t.OrderStatus, t.OrderTotal AS Total " +
-                "FROM vOrderTotals AS t INNER JOIN Users AS u ON u.UserID = t.UserID ORDER BY t.OrderID DESC");
-            Ui.Hide(gridOrders, "UserID");
-            Ui.Header(gridOrders, "OrderID", "№ заказа");
+            cbCustomer.ValueMember = "CustomerId";
+            cbCustomer.DataSource = orderService.GetCustomers();
+            gridOrders.DataSource = orderService.GetOrders(null);
+            Ui.Hide(gridOrders, "CustomerId");
+            Ui.Header(gridOrders, "OrderId", "№ заказа");
             Ui.Header(gridOrders, "OrderDate", "Дата");
-            Ui.Header(gridOrders, "FullName", "Клиент");
+            Ui.Header(gridOrders, "CustomerName", "Клиент");
             Ui.Header(gridOrders, "Organization", "Организация");
-            Ui.Header(gridOrders, "OrderStatus", "Статус");
+            Ui.Header(gridOrders, "Status", "Статус");
             Ui.Header(gridOrders, "Total", "Сумма, руб.");
             Ui.Format(gridOrders, "OrderDate", "dd.MM.yyyy HH:mm");
             Ui.Format(gridOrders, "Total", "N2");
@@ -85,10 +87,10 @@ namespace WindowsFormsApp1
             {
                 foreach (DataGridViewRow row in gridOrders.Rows)
                 {
-                    if (row.DataBoundItem == null) continue;
-                    if (Convert.ToInt32(((DataRowView)row.DataBoundItem).Row["OrderID"]) == keepOrderId)
+                    OrderSummary order = row.DataBoundItem as OrderSummary;
+                    if (order != null && order.OrderId == keepOrderId)
                     {
-                        gridOrders.CurrentCell = row.Cells["OrderID"];
+                        gridOrders.CurrentCell = row.Cells["OrderId"];
                         break;
                     }
                 }
@@ -98,8 +100,14 @@ namespace WindowsFormsApp1
 
         private int SelectedOrderId()
         {
-            if (gridOrders.CurrentRow == null || gridOrders.CurrentRow.DataBoundItem == null) return 0;
-            return Convert.ToInt32(((DataRowView)gridOrders.CurrentRow.DataBoundItem).Row["OrderID"]);
+            OrderSummary order = SelectedOrder();
+            return order == null ? 0 : order.OrderId;
+        }
+
+        private OrderSummary SelectedOrder()
+        {
+            if (gridOrders.CurrentRow == null) return null;
+            return gridOrders.CurrentRow.DataBoundItem as OrderSummary;
         }
 
         private void LoadSelectedOrder()
@@ -110,12 +118,13 @@ namespace WindowsFormsApp1
                 return;
             }
 
-            DataRow order = ((DataRowView)gridOrders.CurrentRow.DataBoundItem).Row;
-            selectedOrderDate = Convert.ToDateTime(order["OrderDate"]);
-            selectedCustomerId = Convert.ToInt32(order["UserID"]);
+            OrderSummary order = SelectedOrder();
+            if (order == null) { gridItems.DataSource = null; return; }
+            selectedOrderDate = order.OrderDate;
+            selectedCustomerId = order.CustomerId;
             dtpOrderDate.Value = selectedOrderDate;
             cbCustomer.SelectedValue = selectedCustomerId;
-            cbStatus.SelectedItem = Convert.ToString(order["OrderStatus"]);
+            cbStatus.SelectedItem = order.Status;
             LoadItems();
         }
 
@@ -123,10 +132,8 @@ namespace WindowsFormsApp1
         {
             int id = SelectedOrderId();
             if (id == 0) { gridItems.DataSource = null; return; }
-            gridItems.DataSource = Db.Query(
-                "SELECT m.MedicineName, i.Quantity, i.UnitPrice, i.LineSum " +
-                "FROM OrderItems AS i INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
-                "WHERE i.OrderID = ? ORDER BY m.MedicineName", id);
+            gridItems.DataSource = orderService.GetOrderItems(id);
+            Ui.Hide(gridItems, "MedicineId");
             Ui.Header(gridItems, "MedicineName", "Препарат");
             Ui.Header(gridItems, "Quantity", "Количество");
             Ui.Header(gridItems, "UnitPrice", "Цена, руб.");
@@ -140,10 +147,10 @@ namespace WindowsFormsApp1
             int orderId;
             try
             {
-                using (OrderEditorDialog dialog = new OrderEditorDialog(0))
+                using (OrderEditorDialog dialog = new OrderEditorDialog(orderService, 0))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    orderId = Db.CreateOrder(dialog.CustomerId, dialog.GetLines());
+                    orderId = orderService.CreateOrder(dialog.CustomerId, dialog.GetLines());
                 }
             }
             catch (Exception ex)
@@ -161,7 +168,7 @@ namespace WindowsFormsApp1
         {
             int orderId = SelectedOrderId();
             if (orderId == 0) { Ui.Warn("Выберите заказ."); return; }
-            string status = Convert.ToString(((DataRowView)gridOrders.CurrentRow.DataBoundItem).Row["OrderStatus"]);
+            string status = SelectedOrder().Status;
             if (!string.Equals(status, "Новый", StringComparison.OrdinalIgnoreCase))
             {
                 Ui.Warn("Редактировать можно только заказ со статусом «Новый».");
@@ -170,10 +177,10 @@ namespace WindowsFormsApp1
 
             try
             {
-                using (OrderEditorDialog dialog = new OrderEditorDialog(orderId))
+                using (OrderEditorDialog dialog = new OrderEditorDialog(orderService, orderId))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    Db.UpdateOrder(orderId, dialog.CustomerId, dialog.OrderDate, dialog.GetLines());
+                    orderService.UpdateOrder(orderId, dialog.CustomerId, dialog.OrderDate, dialog.GetLines());
                 }
             }
             catch (Exception ex)
@@ -205,12 +212,10 @@ namespace WindowsFormsApp1
         {
             foreach (DataGridViewRow row in gridOrders.Rows)
             {
-                if (row.DataBoundItem == null) continue;
-                if (Convert.ToInt32(((DataRowView)row.DataBoundItem).Row["OrderID"]) == orderId)
-                {
-                    gridOrders.CurrentCell = row.Cells["OrderID"];
-                    return;
-                }
+                OrderSummary order = row.DataBoundItem as OrderSummary;
+                if (order == null || order.OrderId != orderId) continue;
+                gridOrders.CurrentCell = row.Cells["OrderId"];
+                return;
             }
         }
 
@@ -218,7 +223,7 @@ namespace WindowsFormsApp1
         {
             int id = SelectedOrderId();
             if (id == 0) { Ui.Warn("Выберите заказ."); return; }
-            string status = Convert.ToString(((DataRowView)gridOrders.CurrentRow.DataBoundItem).Row["OrderStatus"]);
+            string status = SelectedOrder().Status;
             if (!string.Equals(status, "Новый", StringComparison.OrdinalIgnoreCase))
             {
                 Ui.Warn("Редактировать данные можно только у заказа со статусом «Новый».");
@@ -228,32 +233,15 @@ namespace WindowsFormsApp1
 
             DateTime newDate = dtpOrderDate.Value;
             int newCustomerId = Convert.ToInt32(cbCustomer.SelectedValue);
-            List<string> assignments = new List<string>();
-            List<object> parameters = new List<object>();
-            if (newDate != selectedOrderDate)
-            {
-                assignments.Add("OrderDate = ?");
-                parameters.Add(newDate);
-            }
-            if (newCustomerId != selectedCustomerId)
-            {
-                assignments.Add("UserID = ?");
-                parameters.Add(newCustomerId);
-            }
-            if (assignments.Count == 0)
+            if (newDate == selectedOrderDate && newCustomerId == selectedCustomerId)
             {
                 Ui.Info("Данные заказа не изменены.");
                 return;
             }
 
-            parameters.Add(id);
-            parameters.Add("Новый");
             try
             {
-                int affected = Db.Exec("UPDATE Orders SET " + string.Join(", ", assignments.ToArray()) +
-                    " WHERE OrderID = ? AND OrderStatus = ?", parameters.ToArray());
-                if (affected != 1)
-                    throw new InvalidOperationException("Заказ не обновлён. Возможно, его статус изменился; обновите список и повторите операцию.");
+                orderService.UpdateOrderDetails(id, newCustomerId, newDate);
             }
             catch (Exception ex)
             {
@@ -269,7 +257,7 @@ namespace WindowsFormsApp1
         {
             int id = SelectedOrderId();
             if (id == 0) { Ui.Warn("Выберите заказ."); return; }
-            string currentStatus = Convert.ToString(((DataRowView)gridOrders.CurrentRow.DataBoundItem).Row["OrderStatus"]);
+            string currentStatus = SelectedOrder().Status;
             string newStatus = Convert.ToString(cbStatus.SelectedItem);
             if (string.Equals(currentStatus, "Выполнен", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(newStatus, currentStatus, StringComparison.OrdinalIgnoreCase))
@@ -289,7 +277,7 @@ namespace WindowsFormsApp1
                 if (!Ui.Confirm("Отменить заказ №" + id + " и вернуть товары в складские партии?")) return;
                 try
                 {
-                    Db.CancelOrder(id);
+                    orderService.ChangeStatus(id, ParseOrderStatus(currentStatus), ParseOrderStatus(newStatus));
                 }
                 catch (Exception ex)
                 {
@@ -302,10 +290,7 @@ namespace WindowsFormsApp1
             }
             try
             {
-                int affected = Db.Exec("UPDATE Orders SET OrderStatus = ? WHERE OrderID = ? AND OrderStatus = ?",
-                    newStatus, id, currentStatus);
-                if (affected != 1)
-                    throw new InvalidOperationException("Статус заказа изменился. Обновите список и повторите операцию.");
+                orderService.ChangeStatus(id, ParseOrderStatus(currentStatus), ParseOrderStatus(newStatus));
             }
             catch (Exception ex)
             {
@@ -314,14 +299,24 @@ namespace WindowsFormsApp1
             }
             RefreshAfterMutation("Статус заказа изменён");
         }
+
+        private static OrderStatusChoice ParseOrderStatus(string status)
+        {
+            if (string.Equals(status, "Новый", StringComparison.OrdinalIgnoreCase)) return OrderStatusChoice.New;
+            if (string.Equals(status, "Выполнен", StringComparison.OrdinalIgnoreCase)) return OrderStatusChoice.Completed;
+            if (string.Equals(status, "Отменён", StringComparison.OrdinalIgnoreCase)) return OrderStatusChoice.Cancelled;
+            throw new InvalidOperationException("Неизвестный статус заказа: " + status);
+        }
     }
 
     /// <summary>Редактор клиента, даты и товарных позиций нового или существующего заказа.</summary>
     public class OrderEditorDialog : Form
     {
+        private readonly IOrderService orderService;
         private readonly int orderId;
+        private readonly OrderEditorData orderToEdit;
+        private readonly List<OrderCustomerOption> customerOptions;
         private int? initialCustomerId;
-        private DataTable customerOptions;
         private readonly ComboBox cbCustomer = new ComboBox();
         private readonly ComboBox cbMedicine = new ComboBox();
         private readonly NumericUpDown nudQuantity = new NumericUpDown();
@@ -336,9 +331,21 @@ namespace WindowsFormsApp1
         public DateTime OrderDate { get { return dtpOrderDate.Value; } }
 
         /// <summary>Создаёт редактор нового заказа либо загружает заказ с указанным идентификатором.</summary>
-        public OrderEditorDialog(int orderId)
+        public OrderEditorDialog(IOrderService orderService, int orderId)
         {
+            if (orderService == null) throw new ArgumentNullException("orderService");
+            this.orderService = orderService;
             this.orderId = orderId;
+            customerOptions = new List<OrderCustomerOption>(orderService.GetCustomers());
+            orderToEdit = orderId == 0 ? null : orderService.GetOrderForEdit(orderId);
+            if (orderToEdit != null)
+            {
+                bool customerFound = false;
+                foreach (OrderCustomerOption customer in customerOptions)
+                    if (customer.CustomerId == orderToEdit.CustomerId) customerFound = true;
+                if (!customerFound)
+                    customerOptions.Add(new OrderCustomerOption(orderToEdit.CustomerId, orderToEdit.CustomerName));
+            }
             Text = orderId == 0 ? "Новый заказ" : "Редактирование заказа №" + orderId;
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new System.Drawing.Size(850, 560);
@@ -348,15 +355,14 @@ namespace WindowsFormsApp1
             cbCustomer.DropDownStyle = ComboBoxStyle.DropDownList;
             cbCustomer.Width = 220;
             cbCustomer.DisplayMember = "FullName";
-            cbCustomer.ValueMember = "UserID";
-            customerOptions = Db.Query("SELECT UserID, FullName FROM Users WHERE UserRole = ? ORDER BY FullName", "user");
+            cbCustomer.ValueMember = "CustomerId";
             cbCustomer.DataSource = customerOptions;
 
             cbMedicine.DropDownStyle = ComboBoxStyle.DropDownList;
             cbMedicine.Width = 300;
             cbMedicine.DisplayMember = "MedicineName";
-            cbMedicine.ValueMember = "MedicineID";
-            cbMedicine.DataSource = Db.Query("SELECT MedicineID, MedicineName, Price FROM Medicines ORDER BY MedicineName");
+            cbMedicine.ValueMember = "MedicineId";
+            cbMedicine.DataSource = orderService.GetMedicines();
 
             nudQuantity.Minimum = 1;
             nudQuantity.Maximum = 100000;
@@ -426,52 +432,30 @@ namespace WindowsFormsApp1
                 cbCustomer.SelectedValue = initialCustomerId.Value;
         }
 
-        /// <summary>Возвращает позиции заказа как пары «идентификатор препарата — количество».</summary>
-        public List<KeyValuePair<int, int>> GetLines()
+        /// <summary>Возвращает входные данные товарных позиций заказа.</summary>
+        public List<OrderLineInput> GetLines()
         {
-            List<KeyValuePair<int, int>> lines = new List<KeyValuePair<int, int>>();
+            List<OrderLineInput> lines = new List<OrderLineInput>();
             foreach (DataRow row in cart.Rows)
-                lines.Add(new KeyValuePair<int, int>(Convert.ToInt32(row["MedicineID"]), Convert.ToInt32(row["Quantity"])));
+                lines.Add(new OrderLineInput(Convert.ToInt32(row["MedicineID"]), Convert.ToInt32(row["Quantity"])));
             return lines;
         }
 
         private void LoadExistingOrder()
         {
-            DataTable order = Db.Query("SELECT UserID, OrderDate FROM Orders WHERE OrderID = ?", orderId);
-            if (order.Rows.Count != 1) throw new InvalidOperationException("Заказ не найден.");
-            int customerId = Convert.ToInt32(order.Rows[0]["UserID"]);
-            bool customerFound = false;
-            foreach (DataRow customer in customerOptions.Rows)
-                if (Convert.ToInt32(customer["UserID"]) == customerId) customerFound = true;
-            if (!customerFound)
-            {
-                DataTable existingCustomer = Db.Query("SELECT UserID, FullName FROM Users WHERE UserID = ?", customerId);
-                if (existingCustomer.Rows.Count != 1) throw new InvalidOperationException("Клиент заказа не найден.");
-                customerOptions.ImportRow(existingCustomer.Rows[0]);
-            }
-            initialCustomerId = customerId;
-            dtpOrderDate.Value = Convert.ToDateTime(order.Rows[0]["OrderDate"]);
-
-            DataTable items = Db.Query(
-                "SELECT i.MedicineID, m.MedicineName, i.Quantity, i.UnitPrice " +
-                "FROM OrderItems AS i INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
-                "WHERE i.OrderID = ? ORDER BY m.MedicineName", orderId);
-            foreach (DataRow item in items.Rows)
-            {
-                int quantity = Convert.ToInt32(item["Quantity"]);
-                decimal price = Convert.ToDecimal(item["UnitPrice"]);
-                cart.Rows.Add(Convert.ToInt32(item["MedicineID"]), Convert.ToString(item["MedicineName"]), quantity, price, quantity * price);
-            }
+            initialCustomerId = orderToEdit.CustomerId;
+            dtpOrderDate.Value = orderToEdit.OrderDate;
+            foreach (OrderItemView item in orderToEdit.Items)
+                cart.Rows.Add(item.MedicineId, item.MedicineName, item.Quantity, item.UnitPrice, item.LineSum);
         }
 
         private void AddMedicine()
         {
-            if (cbMedicine.SelectedValue == null) { Ui.Warn("В каталоге нет препаратов."); return; }
-            int medicineId = Convert.ToInt32(cbMedicine.SelectedValue);
-            DataRowView selected = cbMedicine.SelectedItem as DataRowView;
-            if (selected == null) { Ui.Warn("Выберите препарат."); return; }
-            string name = Convert.ToString(selected["MedicineName"]);
-            decimal price = Convert.ToDecimal(selected["Price"]);
+            OrderMedicineOption selected = cbMedicine.SelectedItem as OrderMedicineOption;
+            if (selected == null) { Ui.Warn("В каталоге нет препаратов."); return; }
+            int medicineId = selected.MedicineId;
+            string name = selected.MedicineName;
+            decimal price = selected.Price;
             int quantity = (int)nudQuantity.Value;
 
             foreach (DataRow row in cart.Rows)

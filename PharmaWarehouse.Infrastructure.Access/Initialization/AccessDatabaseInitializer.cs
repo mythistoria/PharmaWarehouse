@@ -1,23 +1,35 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Data;
+using System.Data.OleDb;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using PharmaWarehouse.Infrastructure.Access.Security;
 
-namespace WindowsFormsApp1
+namespace PharmaWarehouse.Infrastructure.Access.Initialization
 {
-    /// <summary>Создание файла БД, таблиц (3НФ) и тестовых данных при первом запуске.</summary>
-    public static partial class Db
+    /// <summary>Создаёт Access-файл, базовую схему и демонстрационные данные.</summary>
+    public sealed class AccessDatabaseInitializer
     {
         private const string OrderItemLineSumQueryName = "qUpdateOrderItemLineSums";
         private const string OrderItemLineSumQuerySql =
             "PARAMETERS [pOrderID] Long; UPDATE OrderItems SET LineSum = Quantity * UnitPrice WHERE OrderID = [pOrderID];";
+        private const int CurrentSchemaVersion = 2;
+        private readonly string databasePath;
+
+        public AccessDatabaseInitializer(string databasePath)
+        {
+            if (string.IsNullOrWhiteSpace(databasePath))
+                throw new ArgumentException("Путь к базе данных не задан.", "databasePath");
+            this.databasePath = databasePath;
+        }
 
         /// <summary>Создаёт или обновляет файл базы данных и необходимые объекты схемы.</summary>
-        public static void Initialize()
+        public void Initialize()
         {
             bool created = false;
-            if (!File.Exists(DbPath))
+            if (!File.Exists(databasePath))
             {
                 CreateDatabaseFile();
                 created = true;
@@ -37,7 +49,7 @@ namespace WindowsFormsApp1
                 {
                     try
                     {
-                        File.Delete(DbPath);
+                        File.Delete(databasePath);
                     }
                     catch (Exception cleanupException)
                     {
@@ -49,21 +61,66 @@ namespace WindowsFormsApp1
                 throw;
             }
 
-            EnsureOrderItemLineSum();
-            EnsureOrderBatchAllocations();
-            EnsureViews();
-            EnsureOrderItemLineSumQuery();
+            ApplyMigrations();
         }
 
-        private static void EnsureOrderItemLineSum()
+        private void ApplyMigrations()
         {
-            using (System.Data.OleDb.OleDbConnection conn = Open())
+            EnsureMigrationHistory();
+            int currentVersion = GetCurrentSchemaVersion();
+            if (currentVersion > CurrentSchemaVersion)
+                throw new InvalidOperationException("Версия схемы базы данных новее поддерживаемой приложением.");
+
+            if (currentVersion < 1)
+                ApplyMigration(1, "Order item totals and batch allocations", delegate
+                {
+                    EnsureOrderItemLineSum();
+                    EnsureOrderBatchAllocations();
+                });
+            if (GetCurrentSchemaVersion() < 2)
+                ApplyMigration(2, "Access views and update query", delegate
+                {
+                    EnsureViews();
+                    EnsureOrderItemLineSumQuery();
+                });
+        }
+
+        private void EnsureMigrationHistory()
+        {
+            List<string> tables = GetTables();
+            if (tables.Exists(delegate (string name)
+                { return string.Equals(name, "SchemaMigrations", StringComparison.OrdinalIgnoreCase); }))
+                return;
+
+            Exec("CREATE TABLE SchemaMigrations (Version LONG NOT NULL PRIMARY KEY, Name TEXT(100) NOT NULL, AppliedAt DATETIME NOT NULL)");
+        }
+
+        private int GetCurrentSchemaVersion()
+        {
+            object version = Scalar("SELECT MAX(Version) FROM SchemaMigrations");
+            return version == null || version is DBNull ? 0 : Convert.ToInt32(version);
+        }
+
+        private void ApplyMigration(int version, string name, Action migration)
+        {
+            int currentVersion = GetCurrentSchemaVersion();
+            if (currentVersion >= version) return;
+            if (currentVersion != version - 1)
+                throw new InvalidOperationException("Нарушена последовательность миграций схемы базы данных.");
+
+            migration();
+            Exec("INSERT INTO SchemaMigrations (Version, Name, AppliedAt) VALUES (?, ?, ?)",
+                version, name, DateTime.UtcNow);
+        }
+
+        private void EnsureOrderItemLineSum()
+        {
+            using (OleDbConnection connection = Open())
             {
-                System.Data.DataTable columns = conn.GetOleDbSchemaTable(
-                    System.Data.OleDb.OleDbSchemaGuid.Columns,
-                    new object[] { null, null, "OrderItems", null });
+                DataTable columns = connection.GetOleDbSchemaTable(
+                    OleDbSchemaGuid.Columns, new object[] { null, null, "OrderItems", null });
                 bool hasLineSum = false;
-                foreach (System.Data.DataRow row in columns.Rows)
+                foreach (DataRow row in columns.Rows)
                     if (string.Equals(Convert.ToString(row["COLUMN_NAME"]), "LineSum", StringComparison.OrdinalIgnoreCase))
                     {
                         hasLineSum = true;
@@ -71,10 +128,10 @@ namespace WindowsFormsApp1
                     }
                 if (!hasLineSum)
                 {
-                    using (System.Data.OleDb.OleDbCommand cmd = conn.CreateCommand())
+                    using (OleDbCommand command = connection.CreateCommand())
                     {
-                        cmd.CommandText = "ALTER TABLE OrderItems ADD COLUMN LineSum CURRENCY";
-                        cmd.ExecuteNonQuery();
+                        command.CommandText = "ALTER TABLE OrderItems ADD COLUMN LineSum CURRENCY";
+                        command.ExecuteNonQuery();
                     }
                 }
             }
@@ -82,10 +139,11 @@ namespace WindowsFormsApp1
             Exec("ALTER TABLE OrderItems ALTER COLUMN LineSum CURRENCY NOT NULL");
         }
 
-        private static void EnsureOrderBatchAllocations()
+        private void EnsureOrderBatchAllocations()
         {
             List<string> tables = GetTables();
-            if (tables.Exists(delegate (string name) { return string.Equals(name, "OrderBatchAllocations", StringComparison.OrdinalIgnoreCase); }))
+            if (tables.Exists(delegate (string name)
+                { return string.Equals(name, "OrderBatchAllocations", StringComparison.OrdinalIgnoreCase); }))
                 return;
 
             Exec("CREATE TABLE OrderBatchAllocations (AllocationID COUNTER PRIMARY KEY, ItemID LONG NOT NULL, BatchID LONG NOT NULL, Quantity LONG NOT NULL)");
@@ -93,8 +151,7 @@ namespace WindowsFormsApp1
             Exec("ALTER TABLE OrderBatchAllocations ADD CONSTRAINT fk_alloc_batch FOREIGN KEY (BatchID) REFERENCES Batches (BatchID)");
         }
 
-        /// <summary>Представления Access, используемые экранами приложения.</summary>
-        private static void EnsureViews()
+        private void EnsureViews()
         {
             string[][] views =
             {
@@ -111,24 +168,25 @@ namespace WindowsFormsApp1
             };
 
             List<string> existing = new List<string>();
-            using (System.Data.OleDb.OleDbConnection conn = Open())
+            using (OleDbConnection connection = Open())
             {
-                System.Data.DataTable t = conn.GetOleDbSchemaTable(System.Data.OleDb.OleDbSchemaGuid.Views, null);
-                foreach (System.Data.DataRow r in t.Rows)
-                    existing.Add(Convert.ToString(r["TABLE_NAME"]));
+                DataTable table = connection.GetOleDbSchemaTable(OleDbSchemaGuid.Views, null);
+                foreach (DataRow row in table.Rows)
+                    existing.Add(Convert.ToString(row["TABLE_NAME"]));
             }
-            foreach (string[] v in views)
-                if (!existing.Exists(delegate (string n) { return string.Equals(n, v[0], StringComparison.OrdinalIgnoreCase); }))
-                    Exec(v[1]);
+            foreach (string[] view in views)
+                if (!existing.Exists(delegate (string name)
+                    { return string.Equals(name, view[0], StringComparison.OrdinalIgnoreCase); }))
+                    Exec(view[1]);
 
-            if (existing.Exists(delegate (string n) { return string.Equals(n, "vOrderItemsCalc", StringComparison.OrdinalIgnoreCase); }))
+            if (existing.Exists(delegate (string name)
+                { return string.Equals(name, "vOrderItemsCalc", StringComparison.OrdinalIgnoreCase); }))
                 Exec("DROP VIEW vOrderItemsCalc");
         }
 
-        private static void EnsureOrderItemLineSumQuery()
+        private void EnsureOrderItemLineSumQuery()
         {
             Type engineType = GetDaoEngineType();
-
             object engine = null;
             object database = null;
             object queryDefs = null;
@@ -137,7 +195,7 @@ namespace WindowsFormsApp1
             {
                 engine = Activator.CreateInstance(engineType);
                 database = engineType.InvokeMember("OpenDatabase", BindingFlags.InvokeMethod, null, engine,
-                    new object[] { DbPath, false, false, "" });
+                    new object[] { databasePath, false, false, "" });
                 queryDefs = database.GetType().InvokeMember("QueryDefs", BindingFlags.GetProperty, null, database, null);
                 int count = Convert.ToInt32(queryDefs.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, queryDefs, null));
                 for (int i = 0; i < count; i++)
@@ -199,17 +257,16 @@ namespace WindowsFormsApp1
             }
         }
 
-        /// <summary>Создаёт пустой .accdb через ADOX (позднее связывание, без COM-ссылок в проекте).</summary>
-        private static void CreateDatabaseFile()
+        private void CreateDatabaseFile()
         {
-            Type t = Type.GetTypeFromProgID("ADOX.Catalog");
-            if (t == null)
+            Type catalogType = Type.GetTypeFromProgID("ADOX.Catalog");
+            if (catalogType == null)
                 throw new InvalidOperationException("Компонент ADOX не найден. Не удалось создать файл базы данных.");
-            object catalog = Activator.CreateInstance(t);
+            object catalog = Activator.CreateInstance(catalogType);
             try
             {
-                t.InvokeMember("Create", BindingFlags.InvokeMethod, null, catalog,
-                    new object[] { "Provider=" + FindProvider() + ";Data Source=" + DbPath + ";" });
+                catalogType.InvokeMember("Create", BindingFlags.InvokeMethod, null, catalog,
+                    new object[] { "Provider=" + FindProvider() + ";Data Source=" + databasePath + ";" });
             }
             finally
             {
@@ -217,7 +274,7 @@ namespace WindowsFormsApp1
             }
         }
 
-        private static void CreateSchema()
+        private void CreateSchema()
         {
             string[] ddl =
             {
@@ -242,14 +299,15 @@ namespace WindowsFormsApp1
             foreach (string sql in ddl) Exec(sql);
         }
 
-        private static void AddUser(string login, string password, string role, string fullName, string org)
+        private void AddUser(string login, string password, string role, string fullName, string organization)
         {
-            string salt = Security.NewSalt();
+            Pbkdf2PasswordHasher passwordHasher = new Pbkdf2PasswordHasher();
+            string salt = passwordHasher.CreateSalt();
             Exec("INSERT INTO Users ([Login], PasswordHash, Salt, UserRole, FullName, Organization) VALUES (?, ?, ?, ?, ?, ?)",
-                login, Security.Hash(password, salt), salt, role, fullName, org);
+                login, passwordHasher.Hash(password, salt), salt, role, fullName, organization);
         }
 
-        private static void Seed()
+        private void Seed()
         {
             AddUser("admin", "Admin123!", "admin", "Администратор склада", "Склад фармацевтической фирмы");
             AddUser("user", "User123!", "user", "Иванов Иван Иванович", "Аптека №1");
@@ -262,24 +320,24 @@ namespace WindowsFormsApp1
             for (int i = 0; i < names.Length; i++)
                 AddUser("pharmacy" + (i + 2), "User123!", "user", names[i], "Аптека №" + (i + 2));
 
-            string[] cats =
+            string[] categories =
             {
                 "Антибиотики", "Обезболивающие и жаропонижающие", "Противовирусные", "Сердечно-сосудистые",
                 "Желудочно-кишечные", "Антигистаминные", "Витамины и минералы", "Седативные",
                 "Противодиабетические", "Дерматологические"
             };
-            foreach (string c in cats) Exec("INSERT INTO Categories (CategoryName) VALUES (?)", c);
+            foreach (string category in categories) Exec("INSERT INTO Categories (CategoryName) VALUES (?)", category);
 
-            string[] sup =
+            string[] suppliers =
             {
                 "ООО «Фармсклад»", "АО «Протек»", "ООО «Катрен»", "ООО «Роста»", "ООО «СИА Интернейшнл»",
                 "ООО «Фармкомплект»", "ООО «Биотек-Сибирь»", "ООО «МедЛайн»", "АО «Аптека-Холдинг»", "ООО «Сибфарм»"
             };
-            for (int i = 0; i < sup.Length; i++)
+            for (int i = 0; i < suppliers.Length; i++)
                 Exec("INSERT INTO Suppliers (SupplierName, Phone, Email) VALUES (?, ?, ?)",
-                    sup[i], "+7 (391) 200-00-" + (10 + i), "sales" + (i + 1) + "@supplier.example");
+                    suppliers[i], "+7 (391) 200-00-" + (10 + i), "sales" + (i + 1) + "@supplier.example");
 
-            object[][] meds =
+            object[][] medicines =
             {
                 new object[] { "Амоксициллин 500 мг №16", 1, "Синтез", 185m, "Хранить при температуре до 25 °C", true },
                 new object[] { "Азитромицин 500 мг №3", 1, "Озон", 320m, "Хранить при температуре до 25 °C", true },
@@ -300,25 +358,25 @@ namespace WindowsFormsApp1
                 new object[] { "Метформин 850 мг №60", 9, "Канонфарма", 210m, "Хранить при температуре до 25 °C", true },
                 new object[] { "Пантенол спрей 130 г", 10, "Тева", 450m, "Хранить при температуре до 15 °C", false }
             };
-            foreach (object[] m in meds)
+            foreach (object[] medicine in medicines)
                 Exec("INSERT INTO Medicines (MedicineName, CategoryID, Manufacturer, Price, StorageConditions, IsPrescription) VALUES (?, ?, ?, ?, ?, ?)",
-                    m[0], m[1], m[2], m[3], m[4], m[5]);
+                    medicine[0], medicine[1], medicine[2], medicine[3], medicine[4], medicine[5]);
 
             DateTime today = DateTime.Today;
-            Random rnd = new Random(2026);
+            Random random = new Random(2026);
             int[] extraExpiryDays = { 20, -10, 400, 700 };
-            for (int i = 1; i <= meds.Length; i++)
+            for (int i = 1; i <= medicines.Length; i++)
             {
                 Exec("INSERT INTO Batches (MedicineID, SupplierID, SeriesNumber, Quantity, ReceiptDate, ExpiryDate) VALUES (?, ?, ?, ?, ?, ?)",
-                    i, (i % 10) + 1, "A" + (100 + i), 50 + rnd.Next(0, 26) * 10,
-                    today.AddDays(-rnd.Next(20, 120)), today.AddDays(500 + rnd.Next(0, 600)));
+                    i, (i % 10) + 1, "A" + (100 + i), 50 + random.Next(0, 26) * 10,
+                    today.AddDays(-random.Next(20, 120)), today.AddDays(500 + random.Next(0, 600)));
             }
-            for (int k = 0; k < extraExpiryDays.Length; k++)
+            for (int i = 0; i < extraExpiryDays.Length; i++)
             {
-                int med = (k * 4) % meds.Length + 1;
+                int medicineId = (i * 4) % medicines.Length + 1;
                 Exec("INSERT INTO Batches (MedicineID, SupplierID, SeriesNumber, Quantity, ReceiptDate, ExpiryDate) VALUES (?, ?, ?, ?, ?, ?)",
-                    med, ((med + 3) % 10) + 1, "B" + (200 + k), 30 + k * 20,
-                    today.AddDays(-200), today.AddDays(extraExpiryDays[k]));
+                    medicineId, ((medicineId + 3) % 10) + 1, "B" + (200 + i), 30 + i * 20,
+                    today.AddDays(-200), today.AddDays(extraExpiryDays[i]));
             }
 
             string[] statuses = { "Новый", "Выполнен", "Выполнен", "Отменён" };
@@ -327,18 +385,99 @@ namespace WindowsFormsApp1
                 int userId = 2 + (i % 10);
                 Exec("INSERT INTO Orders (UserID, OrderDate, OrderStatus) VALUES (?, ?, ?)",
                     userId, today.AddDays(-(i * 3 + 1)).AddHours(10), statuses[i % statuses.Length]);
-                object last = Scalar("SELECT MAX(OrderID) FROM Orders");
-                int orderId = Convert.ToInt32(last);
+                int orderId = Convert.ToInt32(Scalar("SELECT MAX(OrderID) FROM Orders"));
                 for (int j = 0; j < 2; j++)
                 {
-                    int medIdx = (i * 2 + j) % meds.Length;
-                    int quantity = 1 + rnd.Next(0, 5);
-                    decimal unitPrice = (decimal)meds[medIdx][3];
+                    int medicineIndex = (i * 2 + j) % medicines.Length;
+                    int quantity = 1 + random.Next(0, 5);
+                    decimal unitPrice = (decimal)medicines[medicineIndex][3];
                     Exec("INSERT INTO OrderItems (OrderID, MedicineID, Quantity, UnitPrice, LineSum) VALUES (?, ?, ?, ?, ?)",
-                        orderId, medIdx + 1, quantity, unitPrice, 0m);
+                        orderId, medicineIndex + 1, quantity, unitPrice, 0m);
                 }
                 Exec("UPDATE OrderItems SET LineSum = Quantity * UnitPrice WHERE OrderID = ?", orderId);
             }
+        }
+
+        private OleDbConnection Open()
+        {
+            return new AccessConnectionFactory(databasePath).Open();
+        }
+
+        private int Exec(string sql, params object[] values)
+        {
+            using (OleDbConnection connection = Open())
+            using (OleDbCommand command = CreateCommand(connection, sql, values))
+                return command.ExecuteNonQuery();
+        }
+
+        private object Scalar(string sql, params object[] values)
+        {
+            using (OleDbConnection connection = Open())
+            using (OleDbCommand command = CreateCommand(connection, sql, values))
+                return command.ExecuteScalar();
+        }
+
+        private static OleDbCommand CreateCommand(OleDbConnection connection, string sql, object[] values)
+        {
+            OleDbCommand command = new OleDbCommand(sql, connection);
+            try
+            {
+                if (values != null)
+                    for (int i = 0; i < values.Length; i++)
+                        command.Parameters.Add(CreateParameter("p" + i, values[i]));
+                return command;
+            }
+            catch
+            {
+                command.Dispose();
+                throw;
+            }
+        }
+
+        private static OleDbParameter CreateParameter(string name, object value)
+        {
+            if (value == null || value is DBNull)
+                return new OleDbParameter(name, OleDbType.VarWChar) { Value = DBNull.Value };
+            if (value is DateTime) return new OleDbParameter(name, OleDbType.Date) { Value = value };
+            if (value is bool) return new OleDbParameter(name, OleDbType.Boolean) { Value = value };
+            if (value is decimal) return new OleDbParameter(name, OleDbType.Currency) { Value = value };
+            if (value is int) return new OleDbParameter(name, OleDbType.Integer) { Value = value };
+            if (value is string) return new OleDbParameter(name, OleDbType.VarWChar) { Value = value };
+            return new OleDbParameter(name, value);
+        }
+
+        private List<string> GetTables()
+        {
+            List<string> result = new List<string>();
+            using (OleDbConnection connection = Open())
+            {
+                DataTable tables = connection.GetOleDbSchemaTable(OleDbSchemaGuid.Tables,
+                    new object[] { null, null, null, "TABLE" });
+                foreach (DataRow row in tables.Rows)
+                    result.Add(Convert.ToString(row["TABLE_NAME"]));
+            }
+            return result;
+        }
+
+        private static string FindProvider()
+        {
+            string[] candidates = { "Microsoft.ACE.OLEDB.16.0", "Microsoft.ACE.OLEDB.12.0" };
+            DataTable sources = new OleDbEnumerator().GetElements();
+            foreach (string candidate in candidates)
+                foreach (DataRow source in sources.Rows)
+                    if (string.Equals(Convert.ToString(source["SOURCES_NAME"]), candidate, StringComparison.OrdinalIgnoreCase))
+                        return candidate;
+            throw new InvalidOperationException(
+                "Не найден драйвер Microsoft Access (ACE OLEDB). Проверьте разрядность драйвера и приложения.");
+        }
+
+        private static Type GetDaoEngineType()
+        {
+            Type engineType = Type.GetTypeFromProgID("DAO.DBEngine.120");
+            if (engineType == null) engineType = Type.GetTypeFromProgID("DAO.DBEngine.160");
+            if (engineType == null)
+                throw new InvalidOperationException("Не найден DAO DBEngine. Установите Microsoft Access Database Engine для работы со связями Access.");
+            return engineType;
         }
     }
 }

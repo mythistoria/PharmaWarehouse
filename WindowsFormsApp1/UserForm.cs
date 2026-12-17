@@ -4,12 +4,16 @@ using System.Data;
 using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Catalog;
+using PharmaWarehouse.Application.Orders;
 
 namespace WindowsFormsApp1
 {
     /// <summary>Рабочее окно пользователя: каталог с фильтрами, корзина, создание заказа, история заказов.</summary>
     public class UserForm : Form
     {
+        private readonly IOrderService orderService;
+        private readonly ICatalogService catalogService;
         private TextBox txtName;
         private ComboBox cbCategory, cbRx;
         private NumericUpDown nudMin, nudMax;
@@ -21,8 +25,12 @@ namespace WindowsFormsApp1
         private DataTable cart;
 
         /// <summary>Создаёт пользовательское окно каталога, корзины и истории заказов.</summary>
-        public UserForm()
+        public UserForm(IOrderService orderService, ICatalogService catalogService)
         {
+            if (orderService == null) throw new ArgumentNullException("orderService");
+            if (catalogService == null) throw new ArgumentNullException("catalogService");
+            this.orderService = orderService;
+            this.catalogService = catalogService;
             Text = "Склад фармацевтической фирмы — " + Session.FullName;
             Font = Ui.DefaultFont;
             StartPosition = FormStartPosition.CenterScreen;
@@ -247,19 +255,12 @@ namespace WindowsFormsApp1
 
         private void LoadCategories()
         {
-            DataTable cats = Db.Query("SELECT CategoryID, CategoryName FROM Categories ORDER BY CategoryName");
-            DataRow all = cats.NewRow();
-            all["CategoryID"] = 0;
-            all["CategoryName"] = "Все категории";
-            cats.Rows.InsertAt(all, 0);
+            List<CatalogCategory> categories = new List<CatalogCategory>();
+            categories.Add(new CatalogCategory(0, "Все категории"));
+            categories.AddRange(catalogService.GetCategories());
             cbCategory.DisplayMember = "CategoryName";
-            cbCategory.ValueMember = "CategoryID";
-            cbCategory.DataSource = cats;
-        }
-
-        private static string EscapeLike(string s)
-        {
-            return s.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]");
+            cbCategory.ValueMember = "CategoryId";
+            cbCategory.DataSource = categories;
         }
 
         private void SafeLoadCatalog()
@@ -268,52 +269,26 @@ namespace WindowsFormsApp1
             catch (Exception ex) { Ui.Error("Ошибка при загрузке каталога: " + ex.Message); }
         }
 
-        /// <summary>Фильтрация по нескольким параметрам. Значения передаются только параметрами запроса.</summary>
+        /// <summary>Фильтрует каталог по заданным пользователем параметрам.</summary>
         private void LoadCatalog()
         {
-            StringBuilder sql = new StringBuilder();
-            sql.Append("SELECT m.MedicineID, m.MedicineName, c.CategoryName, m.Manufacturer, m.Price, m.IsPrescription, s.InStock ");
-            sql.Append("FROM ((Medicines AS m INNER JOIN Categories AS c ON m.CategoryID = c.CategoryID) ");
-            sql.Append("INNER JOIN vMedicineStock AS s ON s.MedicineID = m.MedicineID) WHERE 1 = 1");
-            List<object> p = new List<object>();
+            int? categoryId = null;
+            if (cbCategory.SelectedValue != null)
+            {
+                int selectedCategoryId = Convert.ToInt32(cbCategory.SelectedValue);
+                if (selectedCategoryId > 0) categoryId = selectedCategoryId;
+            }
 
-            string name = txtName.Text.Trim();
-            if (name.Length > 0)
-            {
-                sql.Append(" AND m.MedicineName LIKE ?");
-                p.Add("%" + EscapeLike(name) + "%");
-            }
-            if (cbCategory.SelectedValue != null && Convert.ToInt32(cbCategory.SelectedValue) > 0)
-            {
-                sql.Append(" AND m.CategoryID = ?");
-                p.Add(Convert.ToInt32(cbCategory.SelectedValue));
-            }
-            if (nudMin.Value > 0)
-            {
-                sql.Append(" AND m.Price >= ?");
-                p.Add(nudMin.Value);
-            }
-            if (nudMax.Value > 0)
-            {
-                sql.Append(" AND m.Price <= ?");
-                p.Add(nudMax.Value);
-            }
-            if (cbRx.SelectedIndex == 1)
-            {
-                sql.Append(" AND m.IsPrescription = ?");
-                p.Add(true);
-            }
-            else if (cbRx.SelectedIndex == 2)
-            {
-                sql.Append(" AND m.IsPrescription = ?");
-                p.Add(false);
-            }
-            if (chkInStock.Checked)
-                sql.Append(" AND s.InStock > 0");
-            sql.Append(" ORDER BY m.MedicineName");
+            decimal? minimumPrice = nudMin.Value > 0 ? (decimal?)nudMin.Value : null;
+            decimal? maximumPrice = nudMax.Value > 0 ? (decimal?)nudMax.Value : null;
+            bool? isPrescription = null;
+            if (cbRx.SelectedIndex == 1) isPrescription = true;
+            else if (cbRx.SelectedIndex == 2) isPrescription = false;
 
-            gridCatalog.DataSource = Db.Query(sql.ToString(), p.ToArray());
-            Ui.Hide(gridCatalog, "MedicineID");
+            CatalogFilter filter = new CatalogFilter(txtName.Text.Trim(), categoryId, minimumPrice,
+                maximumPrice, isPrescription, chkInStock.Checked);
+            gridCatalog.DataSource = catalogService.Search(filter);
+            Ui.Hide(gridCatalog, "MedicineId");
             Ui.Header(gridCatalog, "MedicineName", "Препарат");
             Ui.Header(gridCatalog, "CategoryName", "Категория");
             Ui.Header(gridCatalog, "Manufacturer", "Производитель");
@@ -336,14 +311,16 @@ namespace WindowsFormsApp1
 
         private void AddToCart()
         {
-            if (gridCatalog.CurrentRow == null || gridCatalog.CurrentRow.DataBoundItem == null)
+            MedicineCatalogItem medicine = gridCatalog.CurrentRow == null
+                ? null
+                : gridCatalog.CurrentRow.DataBoundItem as MedicineCatalogItem;
+            if (medicine == null)
             {
                 Ui.Warn("Выберите препарат в каталоге.");
                 return;
             }
-            DataRow row = ((DataRowView)gridCatalog.CurrentRow.DataBoundItem).Row;
-            int id = Convert.ToInt32(row["MedicineID"]);
-            int inStock = Convert.ToInt32(row["InStock"]);
+            int id = medicine.MedicineId;
+            int inStock = medicine.InStock;
             int qty = (int)nudQty.Value;
 
             DataRow existing = null;
@@ -358,7 +335,7 @@ namespace WindowsFormsApp1
             }
 
             if (existing != null) existing["Qty"] = total;
-            else cart.Rows.Add(id, Convert.ToString(row["MedicineName"]), Convert.ToDecimal(row["Price"]), qty);
+            else cart.Rows.Add(id, medicine.MedicineName, medicine.Price, qty);
             UpdateTotal();
         }
 
@@ -386,14 +363,14 @@ namespace WindowsFormsApp1
             }
             if (!Ui.Confirm("Оформить заказ на сумму: " + lblTotal.Text.Replace("Итого: ", "") + " ?")) return;
 
-            List<KeyValuePair<int, int>> lines = new List<KeyValuePair<int, int>>();
+            List<OrderLineInput> lines = new List<OrderLineInput>();
             foreach (DataRow r in cart.Rows)
-                lines.Add(new KeyValuePair<int, int>(Convert.ToInt32(r["MedicineID"]), Convert.ToInt32(r["Qty"])));
+                lines.Add(new OrderLineInput(Convert.ToInt32(r["MedicineID"]), Convert.ToInt32(r["Qty"])));
 
             int orderId;
             try
             {
-                orderId = Db.CreateOrder(Session.UserId, lines);
+                orderId = orderService.CreateOrder(Session.UserId, lines);
             }
             catch (Exception ex)
             {
@@ -441,13 +418,13 @@ namespace WindowsFormsApp1
 
         private void LoadOrders()
         {
-            gridOrders.DataSource = Db.Query(
-                "SELECT OrderID, OrderDate, OrderStatus, OrderTotal AS Total " +
-                "FROM vOrderTotals WHERE UserID = ? ORDER BY OrderID DESC",
-                Session.UserId);
-            Ui.Header(gridOrders, "OrderID", "№ заказа");
+            gridOrders.DataSource = orderService.GetOrders(Session.UserId);
+            Ui.Hide(gridOrders, "CustomerId");
+            Ui.Hide(gridOrders, "CustomerName");
+            Ui.Hide(gridOrders, "Organization");
+            Ui.Header(gridOrders, "OrderId", "№ заказа");
             Ui.Header(gridOrders, "OrderDate", "Дата");
-            Ui.Header(gridOrders, "OrderStatus", "Статус");
+            Ui.Header(gridOrders, "Status", "Статус");
             Ui.Header(gridOrders, "Total", "Сумма, руб.");
             Ui.Format(gridOrders, "Total", "N2");
             Ui.Format(gridOrders, "OrderDate", "dd.MM.yyyy HH:mm");
@@ -456,16 +433,14 @@ namespace WindowsFormsApp1
 
         private void LoadOrderItems()
         {
-            if (gridOrders.CurrentRow == null || gridOrders.CurrentRow.DataBoundItem == null)
+            OrderSummary order = gridOrders.CurrentRow == null ? null : gridOrders.CurrentRow.DataBoundItem as OrderSummary;
+            if (order == null)
             {
                 gridItems.DataSource = null;
                 return;
             }
-            int orderId = Convert.ToInt32(((DataRowView)gridOrders.CurrentRow.DataBoundItem).Row["OrderID"]);
-            gridItems.DataSource = Db.Query(
-                "SELECT m.MedicineName, i.Quantity, i.UnitPrice, i.LineSum " +
-                "FROM OrderItems AS i INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
-                "WHERE i.OrderID = ? ORDER BY m.MedicineName", orderId);
+            gridItems.DataSource = orderService.GetOrderItems(order.OrderId);
+            Ui.Hide(gridItems, "MedicineId");
             Ui.Header(gridItems, "MedicineName", "Препарат");
             Ui.Header(gridItems, "Quantity", "Количество");
             Ui.Header(gridItems, "UnitPrice", "Цена, руб.");

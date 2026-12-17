@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{7F4639B1-2238-41BD-8A62-45E4952D0E03}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>PharmaWarehouse.Infrastructure.Access</RootNamespace>
+    <AssemblyName>PharmaWarehouse.Infrastructure.Access</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Data" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PharmaWarehouse.Application\PharmaWarehouse.Application.csproj">
+      <Project>{7F4639B1-2238-41BD-8A62-45E4952D0E02}</Project>
+      <Name>PharmaWarehouse.Application</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\PharmaWarehouse.Domain\PharmaWarehouse.Domain.csproj">
+      <Project>{7F4639B1-2238-41BD-8A62-45E4952D0E01}</Project>
+      <Name>PharmaWarehouse.Domain</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="AccessConnectionFactory.cs" />
+    <Compile Include="Catalog\AccessCatalogRepository.cs" />
+    <Compile Include="Orders\AccessOrderRepository.cs" />
+    <Compile Include="Suppliers\AccessSupplierRepository.cs" />
+    <Compile Include="Inventory\AccessBatchRepository.cs" />
+    <Compile Include="Inventory\AccessInventoryAlertRepository.cs" />
+    <Compile Include="Reporting\AccessSalesReportingRepository.cs" />
+    <Compile Include="Users\AccessUserRepository.cs" />
+    <Compile Include="Security\Pbkdf2PasswordHasher.cs" />
+    <Compile Include="Initialization\AccessDatabaseInitializer.cs" />
+    <Compile Include="Schema\AccessTableSchemaRepository.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Data;
-using System.Data.OleDb;
 using System.Windows.Forms;
 
 namespace WindowsFormsApp1
@@ -13,7 +11,6 @@ namespace WindowsFormsApp1
         protected DataGridView grid = new DataGridView();
         protected TableLayoutPanel fields = Ui.FieldPanel();
         protected int currentId;
-        private Dictionary<string, object> selectedValues;
 
         /// <summary>Имя столбца первичного ключа редактируемой таблицы.</summary>
         protected abstract string IdColumn { get; }
@@ -59,7 +56,7 @@ namespace WindowsFormsApp1
             buttons.Controls.Add(Ui.Btn("Добавить", delegate { Run(Add); }));
             buttons.Controls.Add(Ui.Btn("Сохранить изменения", delegate { Run(Save); }));
             buttons.Controls.Add(Ui.Btn("Удалить", delegate { Run(Remove); }));
-            buttons.Controls.Add(Ui.Btn("Очистить поля", delegate { currentId = 0; selectedValues = null; ClearFields(); }));
+            buttons.Controls.Add(Ui.Btn("Очистить поля", delegate { currentId = 0; ClearFields(); }));
 
             // порядок добавления важен для Dock: сначала нижний элемент, затем верхний
             right.Controls.Add(buttons);
@@ -73,7 +70,6 @@ namespace WindowsFormsApp1
         public virtual void RefreshData()
         {
             currentId = 0;
-            selectedValues = null;
             ClearFields();
 
             DataTable table = LoadTable();
@@ -86,55 +82,7 @@ namespace WindowsFormsApp1
             if (grid.CurrentRow == null || grid.CurrentRow.DataBoundItem == null) return;
             DataRow row = ((DataRowView)grid.CurrentRow.DataBoundItem).Row;
             currentId = Convert.ToInt32(row[IdColumn]);
-            selectedValues = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            foreach (DataColumn column in row.Table.Columns)
-                selectedValues[column.ColumnName] = row[column] is DBNull ? DBNull.Value : row[column];
             FillFields(row);
-        }
-
-        /// <summary>Обновляет изменённые столбцы, если их исходные значения ещё не менялись.</summary>
-        protected void UpdateChangedFields(string tableName, int id, params KeyValuePair<string, object>[] fields)
-        {
-            if (selectedValues == null)
-                throw new InvalidOperationException("Не удалось определить исходные значения записи. Выберите запись повторно.");
-
-            List<string> assignments = new List<string>();
-            List<string> originalConditions = new List<string>();
-            List<object> parameters = new List<object>();
-            List<object> originalParameters = new List<object>();
-            foreach (KeyValuePair<string, object> field in fields)
-            {
-                object original;
-                if (!selectedValues.TryGetValue(field.Key, out original))
-                    throw new InvalidOperationException("Поле «" + field.Key + "» отсутствует в исходной записи.");
-
-                object updated = field.Value == null ? DBNull.Value : field.Value;
-                bool originalNull = original == null || original is DBNull;
-                bool updatedNull = updated == null || updated is DBNull;
-                if (originalNull && updatedNull) continue;
-                if (!originalNull && !updatedNull && object.Equals(original, updated)) continue;
-
-                assignments.Add(Db.Q(field.Key) + " = ?");
-                parameters.Add(updated);
-                if (originalNull)
-                    originalConditions.Add(Db.Q(field.Key) + " IS NULL");
-                else
-                {
-                    originalConditions.Add(Db.Q(field.Key) + " = ?");
-                    originalParameters.Add(original);
-                }
-            }
-
-            if (assignments.Count == 0) return;
-            parameters.Add(id);
-            parameters.AddRange(originalParameters);
-            string where = Db.Q(IdColumn) + " = ?";
-            if (originalConditions.Count > 0)
-                where += " AND " + string.Join(" AND ", originalConditions.ToArray());
-            int affected = Db.Exec("UPDATE " + Db.Q(tableName) + " SET " + string.Join(", ", assignments.ToArray()) +
-                " WHERE " + where, parameters.ToArray());
-            if (affected != 1)
-                throw new InvalidOperationException("Запись не обновлена. Возможно, она была удалена или изменена другим пользователем.");
         }
 
         private void Run(Action action)
@@ -142,10 +90,6 @@ namespace WindowsFormsApp1
             try
             {
                 action();
-            }
-            catch (OleDbException ex)
-            {
-                Ui.Error("Ошибка базы данных: " + ex.Message);
             }
             catch (Exception ex)
             {
@@ -182,7 +126,7 @@ namespace WindowsFormsApp1
             {
                 DeleteRecord(currentId);
             }
-            catch (OleDbException ex)
+            catch (Exception ex)
             {
                 Ui.Error("Не удалось удалить запись. Возможно, на неё ссылаются записи в других таблицах.\n\n" + ex.Message);
                 return;

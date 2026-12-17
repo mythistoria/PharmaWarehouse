@@ -1,14 +1,16 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.Data;
 using System.Drawing;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Inventory;
 
 namespace WindowsFormsApp1
 {
     /// <summary>Администратор: партии на складе. В таблице есть вычисляемое поле «Дней до окончания срока годности».</summary>
     public class BatchesTab : CrudTab
     {
+        private readonly IBatchService batchService;
+        private BatchRecord selectedBatch;
         private ComboBox cbMedicine = new ComboBox();
         private ComboBox cbSupplier = new ComboBox();
         private TextBox txtSeries = new TextBox();
@@ -19,8 +21,10 @@ namespace WindowsFormsApp1
         protected override string IdColumn { get { return "BatchID"; } }
 
         /// <summary>Создаёт вкладку управления складскими партиями.</summary>
-        public BatchesTab()
+        public BatchesTab(IBatchService batchService)
         {
+            if (batchService == null) throw new ArgumentNullException("batchService");
+            this.batchService = batchService;
             cbMedicine.DropDownStyle = ComboBoxStyle.DropDownList;
             cbSupplier.DropDownStyle = ComboBoxStyle.DropDownList;
             txtSeries.MaxLength = 30;
@@ -44,11 +48,11 @@ namespace WindowsFormsApp1
         private void ReloadLookups()
         {
             cbMedicine.DisplayMember = "MedicineName";
-            cbMedicine.ValueMember = "MedicineID";
-            cbMedicine.DataSource = Db.Query("SELECT MedicineID, MedicineName FROM Medicines ORDER BY MedicineName");
+            cbMedicine.ValueMember = "MedicineId";
+            cbMedicine.DataSource = batchService.GetMedicines();
             cbSupplier.DisplayMember = "SupplierName";
-            cbSupplier.ValueMember = "SupplierID";
-            cbSupplier.DataSource = Db.Query("SELECT SupplierID, SupplierName FROM Suppliers ORDER BY SupplierName");
+            cbSupplier.ValueMember = "SupplierId";
+            cbSupplier.DataSource = batchService.GetSuppliers();
         }
 
         public override void RefreshData()
@@ -59,11 +63,22 @@ namespace WindowsFormsApp1
 
         protected override DataTable LoadTable()
         {
-            return Db.Query(
-                "SELECT b.BatchID, b.MedicineID, b.SupplierID, m.MedicineName, s.SupplierName, b.SeriesNumber, b.Quantity, " +
-                "b.ReceiptDate, b.ExpiryDate, b.DaysLeft " +
-                "FROM (vBatchesCalc AS b INNER JOIN Medicines AS m ON m.MedicineID = b.MedicineID) " +
-                "INNER JOIN Suppliers AS s ON s.SupplierID = b.SupplierID ORDER BY b.ExpiryDate");
+            DataTable table = new DataTable();
+            table.Columns.Add("BatchID", typeof(int));
+            table.Columns.Add("MedicineID", typeof(int));
+            table.Columns.Add("SupplierID", typeof(int));
+            table.Columns.Add("MedicineName", typeof(string));
+            table.Columns.Add("SupplierName", typeof(string));
+            table.Columns.Add("SeriesNumber", typeof(string));
+            table.Columns.Add("Quantity", typeof(int));
+            table.Columns.Add("ReceiptDate", typeof(DateTime));
+            table.Columns.Add("ExpiryDate", typeof(DateTime));
+            table.Columns.Add("DaysLeft", typeof(int));
+            foreach (BatchRecord batch in batchService.GetAll())
+                table.Rows.Add(batch.BatchId, batch.MedicineId, batch.SupplierId, batch.MedicineName,
+                    batch.SupplierName, batch.SeriesNumber, batch.Quantity, batch.ReceiptDate, batch.ExpiryDate,
+                    batch.DaysLeft.HasValue ? (object)batch.DaysLeft.Value : DBNull.Value);
+            return table;
         }
 
         protected override void ConfigureGrid()
@@ -99,9 +114,14 @@ namespace WindowsFormsApp1
 
         protected override void FillFields(DataRow row)
         {
-            cbMedicine.SelectedValue = Convert.ToInt32(row["MedicineID"]);
-            cbSupplier.SelectedValue = Convert.ToInt32(row["SupplierID"]);
-            txtSeries.Text = Convert.ToString(row["SeriesNumber"]);
+            selectedBatch = new BatchRecord(Convert.ToInt32(row["BatchID"]), Convert.ToInt32(row["MedicineID"]),
+                Convert.ToInt32(row["SupplierID"]), Convert.ToString(row["MedicineName"]),
+                Convert.ToString(row["SupplierName"]), Convert.ToString(row["SeriesNumber"]),
+                Convert.ToInt32(row["Quantity"]), Convert.ToDateTime(row["ReceiptDate"]),
+                Convert.ToDateTime(row["ExpiryDate"]), ReadNullableInt(row, "DaysLeft"));
+            cbMedicine.SelectedValue = selectedBatch.MedicineId;
+            cbSupplier.SelectedValue = selectedBatch.SupplierId;
+            txtSeries.Text = selectedBatch.SeriesNumber;
             nudQty.Value = Convert.ToDecimal(row["Quantity"]);
             dtpReceipt.Value = Convert.ToDateTime(row["ReceiptDate"]);
             dtpExpiry.Value = Convert.ToDateTime(row["ExpiryDate"]);
@@ -109,6 +129,7 @@ namespace WindowsFormsApp1
 
         protected override void ClearFields()
         {
+            selectedBatch = null;
             if (cbMedicine.Items.Count > 0) cbMedicine.SelectedIndex = 0;
             if (cbSupplier.Items.Count > 0) cbSupplier.SelectedIndex = 0;
             txtSeries.Clear();
@@ -129,25 +150,30 @@ namespace WindowsFormsApp1
 
         protected override void InsertRecord()
         {
-            Db.Exec("INSERT INTO Batches (MedicineID, SupplierID, SeriesNumber, Quantity, ReceiptDate, ExpiryDate) VALUES (?, ?, ?, ?, ?, ?)",
-                Convert.ToInt32(cbMedicine.SelectedValue), Convert.ToInt32(cbSupplier.SelectedValue), txtSeries.Text.Trim(),
-                (int)nudQty.Value, dtpReceipt.Value.Date, dtpExpiry.Value.Date);
+            batchService.CreateBatch(CreateDraft());
         }
 
         protected override void UpdateRecord(int id)
         {
-            UpdateChangedFields("Batches", id,
-                new KeyValuePair<string, object>("MedicineID", Convert.ToInt32(cbMedicine.SelectedValue)),
-                new KeyValuePair<string, object>("SupplierID", Convert.ToInt32(cbSupplier.SelectedValue)),
-                new KeyValuePair<string, object>("SeriesNumber", txtSeries.Text.Trim()),
-                new KeyValuePair<string, object>("Quantity", (int)nudQty.Value),
-                new KeyValuePair<string, object>("ReceiptDate", dtpReceipt.Value.Date),
-                new KeyValuePair<string, object>("ExpiryDate", dtpExpiry.Value.Date));
+            if (selectedBatch == null || selectedBatch.BatchId != id)
+                throw new InvalidOperationException("Не удалось определить исходные данные партии. Выберите запись повторно.");
+            batchService.UpdateBatch(selectedBatch, CreateDraft());
         }
 
         protected override void DeleteRecord(int id)
         {
-            Db.Exec("DELETE FROM Batches WHERE BatchID = ?", id);
+            batchService.DeleteBatch(id);
+        }
+
+        private BatchDraft CreateDraft()
+        {
+            return new BatchDraft(Convert.ToInt32(cbMedicine.SelectedValue), Convert.ToInt32(cbSupplier.SelectedValue),
+                txtSeries.Text, (int)nudQty.Value, dtpReceipt.Value, dtpExpiry.Value);
+        }
+
+        private static int? ReadNullableInt(DataRow row, string columnName)
+        {
+            return row.IsNull(columnName) ? (int?)null : Convert.ToInt32(row[columnName]);
         }
     }
 }

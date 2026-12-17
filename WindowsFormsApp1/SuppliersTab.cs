@@ -1,13 +1,15 @@
 using System;
-using System.Collections.Generic;
 using System.Data;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Suppliers;
 
 namespace WindowsFormsApp1
 {
     /// <summary>Администратор: поставщики (добавление, редактирование, удаление).</summary>
     public class SuppliersTab : CrudTab
     {
+        private readonly ISupplierService supplierService;
+        private SupplierRecord selectedSupplier;
         private TextBox txtName = new TextBox();
         private TextBox txtPhone = new TextBox();
         private TextBox txtEmail = new TextBox();
@@ -15,8 +17,10 @@ namespace WindowsFormsApp1
         protected override string IdColumn { get { return "SupplierID"; } }
 
         /// <summary>Создаёт вкладку управления поставщиками.</summary>
-        public SuppliersTab()
+        public SuppliersTab(ISupplierService supplierService)
         {
+            if (supplierService == null) throw new ArgumentNullException("supplierService");
+            this.supplierService = supplierService;
             txtName.MaxLength = 100;
             txtPhone.MaxLength = 30;
             txtEmail.MaxLength = 80;
@@ -29,7 +33,16 @@ namespace WindowsFormsApp1
 
         protected override DataTable LoadTable()
         {
-            return Db.Query("SELECT SupplierID, SupplierName, Phone, Email FROM Suppliers ORDER BY SupplierName");
+            DataTable table = new DataTable();
+            table.Columns.Add("SupplierID", typeof(int));
+            table.Columns.Add("SupplierName", typeof(string));
+            table.Columns.Add("Phone", typeof(string));
+            table.Columns.Add("Email", typeof(string));
+            foreach (SupplierRecord supplier in supplierService.GetAll())
+                table.Rows.Add(supplier.SupplierId, supplier.SupplierName,
+                    supplier.Phone == null ? (object)DBNull.Value : supplier.Phone,
+                    supplier.Email == null ? (object)DBNull.Value : supplier.Email);
+            return table;
         }
 
         protected override void ConfigureGrid()
@@ -42,13 +55,16 @@ namespace WindowsFormsApp1
 
         protected override void FillFields(DataRow row)
         {
-            txtName.Text = Convert.ToString(row["SupplierName"]);
-            txtPhone.Text = Convert.ToString(row["Phone"]);
-            txtEmail.Text = Convert.ToString(row["Email"]);
+            selectedSupplier = new SupplierRecord(Convert.ToInt32(row["SupplierID"]),
+                Convert.ToString(row["SupplierName"]), ReadNullableString(row, "Phone"), ReadNullableString(row, "Email"));
+            txtName.Text = selectedSupplier.SupplierName;
+            txtPhone.Text = selectedSupplier.Phone ?? string.Empty;
+            txtEmail.Text = selectedSupplier.Email ?? string.Empty;
         }
 
         protected override void ClearFields()
         {
+            selectedSupplier = null;
             txtName.Clear();
             txtPhone.Clear();
             txtEmail.Clear();
@@ -65,21 +81,24 @@ namespace WindowsFormsApp1
 
         protected override void InsertRecord()
         {
-            Db.Exec("INSERT INTO Suppliers (SupplierName, Phone, Email) VALUES (?, ?, ?)",
-                txtName.Text.Trim(), Ui.NullIfEmpty(txtPhone.Text), Ui.NullIfEmpty(txtEmail.Text));
+            supplierService.CreateSupplier(txtName.Text, txtPhone.Text, txtEmail.Text);
         }
 
         protected override void UpdateRecord(int id)
         {
-            UpdateChangedFields("Suppliers", id,
-                new KeyValuePair<string, object>("SupplierName", txtName.Text.Trim()),
-                new KeyValuePair<string, object>("Phone", Ui.NullIfEmpty(txtPhone.Text)),
-                new KeyValuePair<string, object>("Email", Ui.NullIfEmpty(txtEmail.Text)));
+            if (selectedSupplier == null || selectedSupplier.SupplierId != id)
+                throw new InvalidOperationException("Не удалось определить исходные данные поставщика. Выберите запись повторно.");
+            supplierService.UpdateSupplier(selectedSupplier, txtName.Text, txtPhone.Text, txtEmail.Text);
         }
 
         protected override void DeleteRecord(int id)
         {
-            Db.Exec("DELETE FROM Suppliers WHERE SupplierID = ?", id);
+            supplierService.DeleteSupplier(id);
+        }
+
+        private static string ReadNullableString(DataRow row, string columnName)
+        {
+            return row.IsNull(columnName) ? null : Convert.ToString(row[columnName]);
         }
     }
 }

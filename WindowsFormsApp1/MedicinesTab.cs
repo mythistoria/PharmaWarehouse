@@ -1,13 +1,15 @@
 using System;
-using System.Collections.Generic;
 using System.Data;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Catalog;
 
 namespace WindowsFormsApp1
 {
     /// <summary>Администратор: препараты (добавление, редактирование, удаление).</summary>
     public class MedicinesTab : CrudTab
     {
+        private readonly ICatalogService catalogService;
+        private MedicineRecord selectedMedicine;
         private TextBox txtName = new TextBox();
         private ComboBox cbCategory = new ComboBox();
         private TextBox txtManufacturer = new TextBox();
@@ -18,8 +20,10 @@ namespace WindowsFormsApp1
         protected override string IdColumn { get { return "MedicineID"; } }
 
         /// <summary>Создаёт вкладку управления каталогом препаратов.</summary>
-        public MedicinesTab()
+        public MedicinesTab(ICatalogService catalogService)
         {
+            if (catalogService == null) throw new ArgumentNullException("catalogService");
+            this.catalogService = catalogService;
             txtName.MaxLength = 100;
             txtManufacturer.MaxLength = 100;
             txtStorage.MaxLength = 150;
@@ -35,23 +39,38 @@ namespace WindowsFormsApp1
             Ui.AddField(fields, "Условия хранения", txtStorage);
             Ui.AddField(fields, "", chkRx);
             BuildLayout();
-            ReloadCategories();
             RefreshData();
         }
 
         private void ReloadCategories()
         {
-            DataTable cats = Db.Query("SELECT CategoryID, CategoryName FROM Categories ORDER BY CategoryName");
             cbCategory.DisplayMember = "CategoryName";
-            cbCategory.ValueMember = "CategoryID";
-            cbCategory.DataSource = cats;
+            cbCategory.ValueMember = "CategoryId";
+            cbCategory.DataSource = catalogService.GetCategories();
+        }
+
+        public override void RefreshData()
+        {
+            ReloadCategories();
+            base.RefreshData();
         }
 
         protected override DataTable LoadTable()
         {
-            return Db.Query(
-                "SELECT m.MedicineID, m.MedicineName, m.CategoryID, c.CategoryName, m.Manufacturer, m.Price, m.StorageConditions, m.IsPrescription " +
-                "FROM Medicines AS m INNER JOIN Categories AS c ON m.CategoryID = c.CategoryID ORDER BY m.MedicineName");
+            DataTable table = new DataTable();
+            table.Columns.Add("MedicineID", typeof(int));
+            table.Columns.Add("MedicineName", typeof(string));
+            table.Columns.Add("CategoryID", typeof(int));
+            table.Columns.Add("CategoryName", typeof(string));
+            table.Columns.Add("Manufacturer", typeof(string));
+            table.Columns.Add("Price", typeof(decimal));
+            table.Columns.Add("StorageConditions", typeof(string));
+            table.Columns.Add("IsPrescription", typeof(bool));
+            foreach (MedicineRecord medicine in catalogService.GetAllMedicines())
+                table.Rows.Add(medicine.MedicineId, medicine.MedicineName, medicine.CategoryId, medicine.CategoryName,
+                    medicine.Manufacturer == null ? (object)DBNull.Value : medicine.Manufacturer, medicine.Price,
+                    medicine.StorageConditions == null ? (object)DBNull.Value : medicine.StorageConditions, medicine.IsPrescription);
+            return table;
         }
 
         protected override void ConfigureGrid()
@@ -69,16 +88,22 @@ namespace WindowsFormsApp1
 
         protected override void FillFields(DataRow row)
         {
-            txtName.Text = Convert.ToString(row["MedicineName"]);
-            cbCategory.SelectedValue = Convert.ToInt32(row["CategoryID"]);
-            txtManufacturer.Text = Convert.ToString(row["Manufacturer"]);
-            nudPrice.Value = Convert.ToDecimal(row["Price"]);
-            txtStorage.Text = Convert.ToString(row["StorageConditions"]);
-            chkRx.Checked = !(row["IsPrescription"] is DBNull) && Convert.ToBoolean(row["IsPrescription"]);
+            selectedMedicine = new MedicineRecord(Convert.ToInt32(row["MedicineID"]),
+                Convert.ToString(row["MedicineName"]), Convert.ToInt32(row["CategoryID"]),
+                Convert.ToString(row["CategoryName"]), ReadNullableString(row, "Manufacturer"),
+                Convert.ToDecimal(row["Price"]), ReadNullableString(row, "StorageConditions"),
+                Convert.ToBoolean(row["IsPrescription"]));
+            txtName.Text = selectedMedicine.MedicineName;
+            cbCategory.SelectedValue = selectedMedicine.CategoryId;
+            txtManufacturer.Text = selectedMedicine.Manufacturer ?? string.Empty;
+            nudPrice.Value = selectedMedicine.Price;
+            txtStorage.Text = selectedMedicine.StorageConditions ?? string.Empty;
+            chkRx.Checked = selectedMedicine.IsPrescription;
         }
 
         protected override void ClearFields()
         {
+            selectedMedicine = null;
             txtName.Clear();
             if (cbCategory.Items.Count > 0) cbCategory.SelectedIndex = 0;
             txtManufacturer.Clear();
@@ -97,25 +122,30 @@ namespace WindowsFormsApp1
 
         protected override void InsertRecord()
         {
-            Db.Exec("INSERT INTO Medicines (MedicineName, CategoryID, Manufacturer, Price, StorageConditions, IsPrescription) VALUES (?, ?, ?, ?, ?, ?)",
-                txtName.Text.Trim(), Convert.ToInt32(cbCategory.SelectedValue), Ui.NullIfEmpty(txtManufacturer.Text),
-                nudPrice.Value, Ui.NullIfEmpty(txtStorage.Text), chkRx.Checked);
+            catalogService.CreateMedicine(CreateDraft());
         }
 
         protected override void UpdateRecord(int id)
         {
-            UpdateChangedFields("Medicines", id,
-                new KeyValuePair<string, object>("MedicineName", txtName.Text.Trim()),
-                new KeyValuePair<string, object>("CategoryID", Convert.ToInt32(cbCategory.SelectedValue)),
-                new KeyValuePair<string, object>("Manufacturer", Ui.NullIfEmpty(txtManufacturer.Text)),
-                new KeyValuePair<string, object>("Price", nudPrice.Value),
-                new KeyValuePair<string, object>("StorageConditions", Ui.NullIfEmpty(txtStorage.Text)),
-                new KeyValuePair<string, object>("IsPrescription", chkRx.Checked));
+            if (selectedMedicine == null || selectedMedicine.MedicineId != id)
+                throw new InvalidOperationException("Не удалось определить исходные данные препарата. Выберите запись повторно.");
+            catalogService.UpdateMedicine(selectedMedicine, CreateDraft());
         }
 
         protected override void DeleteRecord(int id)
         {
-            Db.Exec("DELETE FROM Medicines WHERE MedicineID = ?", id);
+            catalogService.DeleteMedicine(id);
+        }
+
+        private MedicineDraft CreateDraft()
+        {
+            return new MedicineDraft(txtName.Text, Convert.ToInt32(cbCategory.SelectedValue), txtManufacturer.Text,
+                nudPrice.Value, txtStorage.Text, chkRx.Checked);
+        }
+
+        private static string ReadNullableString(DataRow row, string columnName)
+        {
+            return row.IsNull(columnName) ? null : Convert.ToString(row[columnName]);
         }
     }
 }

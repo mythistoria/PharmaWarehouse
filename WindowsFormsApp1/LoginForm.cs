@@ -1,19 +1,22 @@
 using System;
-using System.Data;
 using System.Drawing;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Users;
 
 namespace WindowsFormsApp1
 {
     /// <summary>Окно авторизации.</summary>
     public class LoginForm : Form
     {
+        private readonly IAuthenticationService authenticationService;
         private TextBox txtLogin;
         private TextBox txtPassword;
 
         /// <summary>Создаёт окно авторизации пользователя.</summary>
-        public LoginForm()
+        public LoginForm(IAuthenticationService authenticationService)
         {
+            if (authenticationService == null) throw new ArgumentNullException("authenticationService");
+            this.authenticationService = authenticationService;
             Text = "Склад фармацевтической фирмы — вход";
             Font = Ui.DefaultFont;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -78,10 +81,8 @@ namespace WindowsFormsApp1
 
             try
             {
-                DataTable t = Db.Query(
-                    "SELECT UserID, [Login], PasswordHash, Salt, UserRole, FullName FROM Users WHERE [Login] = ?", login);
-                if (t.Rows.Count == 0 ||
-                    !Security.Verify(password, Convert.ToString(t.Rows[0]["Salt"]), Convert.ToString(t.Rows[0]["PasswordHash"])))
+                AuthenticatedUser user = authenticationService.Authenticate(login, password);
+                if (user == null)
                 {
                     Ui.Error("Неверный логин или пароль.");
                     txtPassword.Clear();
@@ -89,11 +90,10 @@ namespace WindowsFormsApp1
                     return;
                 }
 
-                DataRow r = t.Rows[0];
-                Session.UserId = Convert.ToInt32(r["UserID"]);
-                Session.Login = Convert.ToString(r["Login"]);
-                Session.FullName = r["FullName"] is DBNull ? Session.Login : Convert.ToString(r["FullName"]);
-                Session.Role = Convert.ToString(r["UserRole"]);
+                Session.UserId = user.UserId;
+                Session.Login = user.Login;
+                Session.FullName = user.FullName;
+                Session.Role = user.Role;
                 DialogResult = DialogResult.OK;
             }
             catch (Exception ex)
@@ -104,7 +104,7 @@ namespace WindowsFormsApp1
 
         private void BtnRegister_Click(object sender, EventArgs e)
         {
-            using (RegisterForm f = new RegisterForm())
+            using (RegisterForm f = new RegisterForm(authenticationService))
             {
                 if (f.ShowDialog(this) == DialogResult.OK)
                 {

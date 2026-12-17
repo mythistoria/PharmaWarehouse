@@ -1,3 +1,7 @@
 <Solution>
+  <Project Path="PharmaWarehouse.Domain/PharmaWarehouse.Domain.csproj" Id="7f4639b1-2238-41bd-8a62-45e4952d0e01" />
+  <Project Path="PharmaWarehouse.Application.Tests/PharmaWarehouse.Application.Tests.csproj" />
+  <Project Path="PharmaWarehouse.Application/PharmaWarehouse.Application.csproj" Id="7f4639b1-2238-41bd-8a62-45e4952d0e02" />
+  <Project Path="PharmaWarehouse.Infrastructure.Access/PharmaWarehouse.Infrastructure.Access.csproj" Id="7f4639b1-2238-41bd-8a62-45e4952d0e03" />
   <Project Path="WindowsFormsApp1/WindowsFormsApp1.csproj" Id="6037e906-1986-4723-966d-21549c243fc9" />
 </Solution>

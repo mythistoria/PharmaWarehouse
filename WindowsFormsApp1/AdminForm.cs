@@ -1,15 +1,48 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Catalog;
+using PharmaWarehouse.Application.Inventory;
+using PharmaWarehouse.Application.Orders;
+using PharmaWarehouse.Application.Reporting;
+using PharmaWarehouse.Application.Schema;
+using PharmaWarehouse.Application.Suppliers;
 
 namespace WindowsFormsApp1
 {
     /// <summary>Рабочее окно администратора.</summary>
     public class AdminForm : Form
     {
+        private readonly IOrderService orderService;
+        private readonly ICatalogService catalogService;
+        private readonly ISupplierService supplierService;
+        private readonly IBatchService batchService;
+        private readonly IInventoryAlertService inventoryAlertService;
+        private readonly ISalesReportingService salesReportingService;
+        private readonly ITableSchemaService tableSchemaService;
+        private readonly string databasePath;
+
         /// <summary>Создаёт рабочее окно администратора со всеми административными вкладками.</summary>
-        public AdminForm()
+        public AdminForm(IOrderService orderService, ICatalogService catalogService,
+            ISupplierService supplierService, IBatchService batchService, IInventoryAlertService inventoryAlertService,
+            ISalesReportingService salesReportingService, ITableSchemaService tableSchemaService, string databasePath)
         {
+            if (orderService == null) throw new ArgumentNullException("orderService");
+            if (catalogService == null) throw new ArgumentNullException("catalogService");
+            if (supplierService == null) throw new ArgumentNullException("supplierService");
+            if (batchService == null) throw new ArgumentNullException("batchService");
+            if (inventoryAlertService == null) throw new ArgumentNullException("inventoryAlertService");
+            if (salesReportingService == null) throw new ArgumentNullException("salesReportingService");
+            if (tableSchemaService == null) throw new ArgumentNullException("tableSchemaService");
+            if (string.IsNullOrWhiteSpace(databasePath)) throw new ArgumentException("Путь к базе данных не задан.", "databasePath");
+            this.orderService = orderService;
+            this.catalogService = catalogService;
+            this.supplierService = supplierService;
+            this.batchService = batchService;
+            this.inventoryAlertService = inventoryAlertService;
+            this.salesReportingService = salesReportingService;
+            this.tableSchemaService = tableSchemaService;
+            this.databasePath = databasePath;
             Text = "Склад фармацевтической фирмы — администратор: " + Session.FullName;
             Font = Ui.DefaultFont;
             StartPosition = FormStartPosition.CenterScreen;
@@ -50,14 +83,14 @@ namespace WindowsFormsApp1
 
             try
             {
-                AddTab(tabs, "Препараты", new MedicinesTab());
-                AddTab(tabs, "Поставщики", new SuppliersTab());
-                AddTab(tabs, "Партии на складе", new BatchesTab());
-                AddTab(tabs, "Заказы", new OrdersTab());
-                AddTab(tabs, "Отчёты", new SalesReportTab());
-                AddTab(tabs, "Аналитика", new SalesAnalyticsTab());
-                AddTab(tabs, "Контроль склада", new StockAlertsTab());
-                AddTab(tabs, "Конструктор таблиц", new TableBuilderTab());
+                AddTab(tabs, "Препараты", new MedicinesTab(catalogService));
+                AddTab(tabs, "Поставщики", new SuppliersTab(supplierService));
+                AddTab(tabs, "Партии на складе", new BatchesTab(batchService));
+                AddTab(tabs, "Заказы", new OrdersTab(orderService));
+                AddTab(tabs, "Отчёты", new SalesReportTab(salesReportingService));
+                AddTab(tabs, "Аналитика", new SalesAnalyticsTab(salesReportingService));
+                AddTab(tabs, "Контроль склада", new StockAlertsTab(inventoryAlertService));
+                AddTab(tabs, "Конструктор таблиц", new TableBuilderTab(tableSchemaService, databasePath));
             }
             catch (Exception ex)
             {
@@ -69,11 +102,13 @@ namespace WindowsFormsApp1
         {
             try
             {
-                System.Data.DataTable expiryAlerts = StockAlertsTab.GetExpiryAlerts();
-                System.Data.DataTable lowStockAlerts = StockAlertsTab.GetLowStockAlerts(20);
-                if (expiryAlerts.Rows.Count == 0 && lowStockAlerts.Rows.Count == 0) return;
+                System.Collections.Generic.IList<ExpiringBatchAlert> expiryAlerts =
+                    inventoryAlertService.GetExpiringBatches(DateTime.Today);
+                System.Collections.Generic.IList<LowStockAlert> lowStockAlerts =
+                    inventoryAlertService.GetLowStockMedicines(20);
+                if (expiryAlerts.Count == 0 && lowStockAlerts.Count == 0) return;
 
-                using (StockAlertsDialog dialog = new StockAlertsDialog(expiryAlerts, lowStockAlerts))
+                using (StockAlertsDialog dialog = new StockAlertsDialog(expiryAlerts, lowStockAlerts, 20))
                     dialog.ShowDialog(this);
             }
             catch (Exception ex)

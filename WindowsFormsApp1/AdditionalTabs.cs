@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Data;
 using System.Drawing;
 using System.IO;
 using System.Text;
 using System.Windows.Forms;
+using PharmaWarehouse.Application.Inventory;
+using PharmaWarehouse.Application.Reporting;
 
 namespace WindowsFormsApp1
 {
@@ -15,15 +16,18 @@ namespace WindowsFormsApp1
         private readonly DateTimePicker dateTo = new DateTimePicker();
         private readonly Label lblSummary = new Label();
         private readonly DataGridView grid = new DataGridView();
-        private DataTable reportData;
+        private readonly ISalesReportingService reportingService;
+        private IList<MedicineSalesLine> reportData;
         private DateTime reportFrom;
         private DateTime reportTo;
         private int reportOrderCount;
         private decimal reportRevenue;
 
         /// <summary>Создаёт вкладку отчётов о выполненных заказах.</summary>
-        public SalesReportTab()
+        public SalesReportTab(ISalesReportingService reportingService)
         {
+            if (reportingService == null) throw new ArgumentNullException("reportingService");
+            this.reportingService = reportingService;
             Dock = DockStyle.Fill;
             dateFrom.Format = DateTimePickerFormat.Short;
             dateTo.Format = DateTimePickerFormat.Short;
@@ -65,29 +69,13 @@ namespace WindowsFormsApp1
             try
             {
                 DateTime from = dateFrom.Value.Date;
-                DateTime toExclusive = dateTo.Value.Date.AddDays(1);
-                DataTable count = Db.Query(
-                    "SELECT COUNT(*) FROM Orders WHERE OrderStatus = ? AND OrderDate >= ? AND OrderDate < ?",
-                    "Выполнен", from, toExclusive);
-                DataTable total = Db.Query(
-                    "SELECT SUM(i.LineSum) FROM Orders AS o INNER JOIN OrderItems AS i ON i.OrderID = o.OrderID " +
-                    "WHERE o.OrderStatus = ? AND o.OrderDate >= ? AND o.OrderDate < ?",
-                    "Выполнен", from, toExclusive);
-                int orderCount = Convert.ToInt32(count.Rows[0][0]);
-                decimal revenue = total.Rows[0][0] is DBNull ? 0m : Convert.ToDecimal(total.Rows[0][0]);
-
-                DataTable newReportData = Db.Query(
-                    "SELECT m.MedicineName, SUM(i.Quantity) AS UnitsSold, SUM(i.LineSum) AS Revenue " +
-                    "FROM (Orders AS o INNER JOIN OrderItems AS i ON i.OrderID = o.OrderID) " +
-                    "INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
-                    "WHERE o.OrderStatus = ? AND o.OrderDate >= ? AND o.OrderDate < ? " +
-                    "GROUP BY m.MedicineName ORDER BY SUM(i.LineSum) DESC",
-                    "Выполнен", from, toExclusive);
-                reportData = newReportData;
+                DateTime through = dateTo.Value.Date;
+                SalesReportResult report = reportingService.GetReport(from, through);
+                reportData = report.MedicineLines;
                 reportFrom = from;
-                reportTo = dateTo.Value.Date;
-                reportOrderCount = orderCount;
-                reportRevenue = revenue;
+                reportTo = through;
+                reportOrderCount = report.OrderCount;
+                reportRevenue = report.TotalRevenue;
                 grid.DataSource = reportData;
                 Ui.Header(grid, "MedicineName", "Препарат");
                 Ui.Header(grid, "UnitsSold", "Продано, шт.");
@@ -125,11 +113,11 @@ namespace WindowsFormsApp1
                         writer.WriteLine("Выручка, руб.;" + reportRevenue.ToString("0.00", System.Globalization.CultureInfo.CurrentCulture));
                         writer.WriteLine();
                         writer.WriteLine("Препарат;Продано, шт.;Выручка, руб.");
-                        foreach (DataRow row in reportData.Rows)
+                        foreach (MedicineSalesLine line in reportData)
                         {
-                            writer.WriteLine(Csv(row["MedicineName"]) + ";" +
-                                Convert.ToString(row["UnitsSold"]) + ";" +
-                                Convert.ToDecimal(row["Revenue"]).ToString("0.00", System.Globalization.CultureInfo.CurrentCulture));
+                            writer.WriteLine(Csv(line.MedicineName) + ";" +
+                                Convert.ToString(line.UnitsSold) + ";" +
+                                line.Revenue.ToString("0.00", System.Globalization.CultureInfo.CurrentCulture));
                         }
                     }
                     Ui.Info("Отчёт сохранён в CSV.");
@@ -154,13 +142,16 @@ namespace WindowsFormsApp1
     /// <summary>Показывает предупреждения о сроках годности и низких остатках.</summary>
     public class StockAlertsTab : UserControl
     {
+        private readonly IInventoryAlertService alertService;
         private readonly DataGridView gridExpiry = new DataGridView();
         private readonly DataGridView gridStock = new DataGridView();
         private readonly NumericUpDown nudThreshold = new NumericUpDown();
 
         /// <summary>Создаёт вкладку управления предупреждениями склада.</summary>
-        public StockAlertsTab()
+        public StockAlertsTab(IInventoryAlertService alertService)
         {
+            if (alertService == null) throw new ArgumentNullException("alertService");
+            this.alertService = alertService;
             Dock = DockStyle.Fill;
             nudThreshold.Minimum = 0;
             nudThreshold.Maximum = 1000000;
@@ -199,33 +190,11 @@ namespace WindowsFormsApp1
             RefreshAlerts();
         }
 
-        /// <summary>Возвращает партии, срок годности которых истекает в течение ближайших 30 дней или уже истёк.</summary>
-        public static DataTable GetExpiryAlerts()
-        {
-            DateTime expiryLimit = DateTime.Today.AddDays(30);
-            return Db.Query(
-                "SELECT b.SeriesNumber, m.MedicineName, s.SupplierName, b.Quantity, b.ExpiryDate, b.DaysLeft " +
-                "FROM (vBatchesCalc AS b INNER JOIN Medicines AS m ON m.MedicineID = b.MedicineID) " +
-                "INNER JOIN Suppliers AS s ON s.SupplierID = b.SupplierID " +
-                "WHERE b.Quantity > 0 AND b.ExpiryDate <= ? ORDER BY b.ExpiryDate",
-                expiryLimit);
-        }
-
-        /// <summary>Возвращает препараты с доступным остатком не выше указанного порога.</summary>
-        public static DataTable GetLowStockAlerts(int threshold)
-        {
-            return Db.Query(
-                "SELECT m.MedicineName, m.Price, s.InStock FROM Medicines AS m " +
-                "INNER JOIN vMedicineStock AS s ON s.MedicineID = m.MedicineID " +
-                "WHERE s.InStock <= ? ORDER BY s.InStock, m.MedicineName",
-                threshold);
-        }
-
         private void RefreshAlerts()
         {
             try
             {
-                gridExpiry.DataSource = GetExpiryAlerts();
+                gridExpiry.DataSource = alertService.GetExpiringBatches(DateTime.Today);
                 Ui.Header(gridExpiry, "SeriesNumber", "Серия");
                 Ui.Header(gridExpiry, "MedicineName", "Препарат");
                 Ui.Header(gridExpiry, "SupplierName", "Поставщик");
@@ -234,7 +203,7 @@ namespace WindowsFormsApp1
                 Ui.Header(gridExpiry, "DaysLeft", "Дней до окончания");
                 Ui.Format(gridExpiry, "ExpiryDate", "dd.MM.yyyy");
 
-                gridStock.DataSource = GetLowStockAlerts((int)nudThreshold.Value);
+                gridStock.DataSource = alertService.GetLowStockMedicines((int)nudThreshold.Value);
                 Ui.Header(gridStock, "MedicineName", "Препарат");
                 Ui.Header(gridStock, "Price", "Цена, руб.");
                 Ui.Header(gridStock, "InStock", "Остаток, шт.");
@@ -252,13 +221,16 @@ namespace WindowsFormsApp1
     {
         private readonly DateTimePicker dateFrom = new DateTimePicker();
         private readonly DateTimePicker dateTo = new DateTimePicker();
+        private readonly ISalesReportingService reportingService;
         private readonly SalesChartPanel chartByMedicine = new SalesChartPanel("Выручка по препаратам", true);
         private readonly SalesChartPanel chartByMonth = new SalesChartPanel("Динамика выручки по месяцам", false);
         private readonly Label summary = new Label();
 
         /// <summary>Создаёт вкладку аналитики продаж.</summary>
-        public SalesAnalyticsTab()
+        public SalesAnalyticsTab(ISalesReportingService reportingService)
         {
+            if (reportingService == null) throw new ArgumentNullException("reportingService");
+            this.reportingService = reportingService;
             Dock = DockStyle.Fill;
             dateFrom.Format = DateTimePickerFormat.Short;
             dateFrom.Value = DateTime.Today.AddMonths(-11);
@@ -310,39 +282,21 @@ namespace WindowsFormsApp1
             try
             {
                 DateTime from = dateFrom.Value.Date;
-                DateTime toExclusive = dateTo.Value.Date.AddDays(1);
-                DataTable byMedicine = Db.Query(
-                    "SELECT TOP 10 m.MedicineName, SUM(i.LineSum) AS Revenue " +
-                    "FROM (Orders AS o INNER JOIN OrderItems AS i ON i.OrderID = o.OrderID) " +
-                    "INNER JOIN Medicines AS m ON m.MedicineID = i.MedicineID " +
-                    "WHERE o.OrderStatus = ? AND o.OrderDate >= ? AND o.OrderDate < ? " +
-                    "GROUP BY m.MedicineName ORDER BY SUM(i.LineSum) DESC",
-                    "Выполнен", from, toExclusive);
-                DataTable byMonth = Db.Query(
-                    "SELECT DateSerial(Year(o.OrderDate), Month(o.OrderDate), 1) AS SalesMonth, SUM(i.LineSum) AS Revenue " +
-                    "FROM Orders AS o INNER JOIN OrderItems AS i ON i.OrderID = o.OrderID " +
-                    "WHERE o.OrderStatus = ? AND o.OrderDate >= ? AND o.OrderDate < ? " +
-                    "GROUP BY DateSerial(Year(o.OrderDate), Month(o.OrderDate), 1) " +
-                    "ORDER BY DateSerial(Year(o.OrderDate), Month(o.OrderDate), 1)",
-                    "Выполнен", from, toExclusive);
+                DateTime through = dateTo.Value.Date;
+                SalesAnalyticsResult analytics = reportingService.GetAnalytics(from, through);
 
                 List<KeyValuePair<string, decimal>> medicinePoints = new List<KeyValuePair<string, decimal>>();
-                foreach (DataRow row in byMedicine.Rows)
-                    medicinePoints.Add(new KeyValuePair<string, decimal>(Convert.ToString(row["MedicineName"]), Convert.ToDecimal(row["Revenue"])));
+                foreach (MedicineRevenuePoint point in analytics.TopMedicines)
+                    medicinePoints.Add(new KeyValuePair<string, decimal>(point.MedicineName, point.Revenue));
                 chartByMedicine.SetPoints(medicinePoints);
 
                 List<KeyValuePair<string, decimal>> monthPoints = new List<KeyValuePair<string, decimal>>();
-                foreach (DataRow row in byMonth.Rows)
-                    monthPoints.Add(new KeyValuePair<string, decimal>(Convert.ToDateTime(row["SalesMonth"]).ToString("MM.yyyy"), Convert.ToDecimal(row["Revenue"])));
+                foreach (MonthlyRevenuePoint point in analytics.MonthlyRevenue)
+                    monthPoints.Add(new KeyValuePair<string, decimal>(point.Month.ToString("MM.yyyy"), point.Revenue));
                 chartByMonth.SetPoints(monthPoints);
 
-                object revenue = Db.Scalar(
-                    "SELECT SUM(i.LineSum) FROM Orders AS o INNER JOIN OrderItems AS i ON i.OrderID = o.OrderID " +
-                    "WHERE o.OrderStatus = ? AND o.OrderDate >= ? AND o.OrderDate < ?",
-                    "Выполнен", from, toExclusive);
-                decimal total = revenue == null || revenue is DBNull ? 0m : Convert.ToDecimal(revenue);
-                summary.Text = "Период: " + from.ToString("dd.MM.yyyy") + " — " + dateTo.Value.Date.ToString("dd.MM.yyyy") +
-                    "    Выполненных продаж: " + total.ToString("N2") + " руб.    В диаграмме препаратов показаны 10 лидеров по выручке.";
+                summary.Text = "Период: " + from.ToString("dd.MM.yyyy") + " — " + through.ToString("dd.MM.yyyy") +
+                    "    Выполненных продаж: " + analytics.TotalRevenue.ToString("N2") + " руб.    В диаграмме препаратов показаны 10 лидеров по выручке.";
             }
             catch (Exception ex)
             {
@@ -477,8 +431,10 @@ namespace WindowsFormsApp1
     public class StockAlertsDialog : Form
     {
         /// <summary>Создаёт окно предупреждений из подготовленных наборов данных.</summary>
-        public StockAlertsDialog(DataTable expiryAlerts, DataTable lowStockAlerts)
+        public StockAlertsDialog(IList<ExpiringBatchAlert> expiryAlerts, IList<LowStockAlert> lowStockAlerts, int threshold)
         {
+            if (expiryAlerts == null) throw new ArgumentNullException("expiryAlerts");
+            if (lowStockAlerts == null) throw new ArgumentNullException("lowStockAlerts");
             Text = "Предупреждения по складу";
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new System.Drawing.Size(900, 560);
@@ -494,8 +450,8 @@ namespace WindowsFormsApp1
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            Label summary = Ui.Lbl("Просроченные/истекающие партии: " + expiryAlerts.Rows.Count +
-                "    Препараты с остатком 20 шт. или меньше: " + lowStockAlerts.Rows.Count);
+            Label summary = Ui.Lbl("Просроченные/истекающие партии: " + expiryAlerts.Count +
+                "    Препараты с остатком " + threshold + " шт. или меньше: " + lowStockAlerts.Count);
             summary.Font = new System.Drawing.Font(Ui.DefaultFont, System.Drawing.FontStyle.Bold);
             root.Controls.Add(summary, 0, 0);
 
@@ -515,7 +471,7 @@ namespace WindowsFormsApp1
             Controls.Add(root);
         }
 
-        private static TabPage CreateAlertPage(string title, DataTable data, bool expiry)
+        private static TabPage CreateAlertPage<T>(string title, IList<T> data, bool expiry)
         {
             TabPage page = new TabPage(title);
             DataGridView grid = new DataGridView();
