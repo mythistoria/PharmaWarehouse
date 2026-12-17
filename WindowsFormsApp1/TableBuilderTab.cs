@@ -167,7 +167,7 @@ namespace WindowsFormsApp1
         {
             string name = lstTables.SelectedItem as string;
             if (name == null) { Ui.Warn("Выберите таблицу."); return; }
-            if (Array.Exists(Db.CoreTables, delegate (string s) { return string.Equals(s, name, StringComparison.OrdinalIgnoreCase); }))
+            if (Db.IsCoreTable(name))
             {
                 Ui.Warn("Основные таблицы системы удалять нельзя. Можно удалять только созданные в конструкторе.");
                 return;

@@ -92,14 +92,16 @@ namespace WindowsFormsApp1
             FillFields(row);
         }
 
-        /// <summary>Обновляет только те столбцы записи, значения которых отличаются от выбранных из базы.</summary>
+        /// <summary>Обновляет изменённые столбцы, если их исходные значения ещё не менялись.</summary>
         protected void UpdateChangedFields(string tableName, int id, params KeyValuePair<string, object>[] fields)
         {
             if (selectedValues == null)
                 throw new InvalidOperationException("Не удалось определить исходные значения записи. Выберите запись повторно.");
 
             List<string> assignments = new List<string>();
+            List<string> originalConditions = new List<string>();
             List<object> parameters = new List<object>();
+            List<object> originalParameters = new List<object>();
             foreach (KeyValuePair<string, object> field in fields)
             {
                 object original;
@@ -114,12 +116,23 @@ namespace WindowsFormsApp1
 
                 assignments.Add(Db.Q(field.Key) + " = ?");
                 parameters.Add(updated);
+                if (originalNull)
+                    originalConditions.Add(Db.Q(field.Key) + " IS NULL");
+                else
+                {
+                    originalConditions.Add(Db.Q(field.Key) + " = ?");
+                    originalParameters.Add(original);
+                }
             }
 
             if (assignments.Count == 0) return;
             parameters.Add(id);
+            parameters.AddRange(originalParameters);
+            string where = Db.Q(IdColumn) + " = ?";
+            if (originalConditions.Count > 0)
+                where += " AND " + string.Join(" AND ", originalConditions.ToArray());
             int affected = Db.Exec("UPDATE " + Db.Q(tableName) + " SET " + string.Join(", ", assignments.ToArray()) +
-                " WHERE " + Db.Q(IdColumn) + " = ?", parameters.ToArray());
+                " WHERE " + where, parameters.ToArray());
             if (affected != 1)
                 throw new InvalidOperationException("Запись не обновлена. Возможно, она была удалена или изменена другим пользователем.");
         }

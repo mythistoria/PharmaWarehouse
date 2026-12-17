@@ -143,7 +143,7 @@ namespace WindowsFormsApp1
                 using (OrderEditorDialog dialog = new OrderEditorDialog(0))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    orderId = Db.CreateOrder(dialog.CustomerId, dialog.OrderDate, dialog.GetLines());
+                    orderId = Db.CreateOrder(dialog.CustomerId, dialog.GetLines());
                 }
             }
             catch (Exception ex)
@@ -367,6 +367,7 @@ namespace WindowsFormsApp1
             dtpOrderDate.CustomFormat = "dd.MM.yyyy HH:mm";
             dtpOrderDate.ShowUpDown = true;
             dtpOrderDate.Value = DateTime.Now;
+            dtpOrderDate.Enabled = orderId != 0;
 
             cart.Columns.Add("MedicineID", typeof(int));
             cart.Columns.Add("MedicineName", typeof(string));
