@@ -405,8 +405,23 @@ namespace PharmaWarehouse.Infrastructure.Access.Orders
                             parameter = new OleDbParameter(name, OleDbType.VarWChar);
                             parameter.Value = value;
                         }
+                        else if (value is decimal)
+                        {
+                            parameter = new OleDbParameter(name, OleDbType.Currency);
+                            parameter.Value = value;
+                        }
+                        else if (value is DateTime)
+                        {
+                            parameter = new OleDbParameter(name, OleDbType.Date);
+                            parameter.Value = value;
+                        }
+                        else if (value is bool)
+                        {
+                            parameter = new OleDbParameter(name, OleDbType.Boolean);
+                            parameter.Value = value;
+                        }
                         else
-                            parameter = new OleDbParameter(name, value);
+                            throw new ArgumentException("Тип параметра заказа не поддерживается.", "value");
                         command.Parameters.Add(parameter);
                     }
                 }

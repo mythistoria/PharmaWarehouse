@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="..\PharmaWarehouse.Application\PharmaWarehouse.Application.csproj" />
     <ProjectReference Include="..\PharmaWarehouse.Domain\PharmaWarehouse.Domain.csproj" />
+    <ProjectReference Include="..\PharmaWarehouse.Infrastructure.Access\PharmaWarehouse.Infrastructure.Access.csproj" />
   </ItemGroup>
 
   <ItemGroup>
